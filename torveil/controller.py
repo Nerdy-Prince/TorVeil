@@ -294,6 +294,17 @@ class Controller:
                                  daemon=True).start()
 
             self._verify_and_finish()
+        except Exception as e:
+            # A crash in a worker thread would otherwise leave the UI stuck at
+            # "Connecting…" forever with no explanation.  Surface it instead.
+            self.snap.state = State.ERROR
+            self.snap.summary = f"Unexpected error: {e}"
+            self._log(self.snap.summary)
+            self._push()
+            try:
+                self.tor.stop()
+            except Exception:
+                pass
         finally:
             with self._lock:
                 self._busy = False
