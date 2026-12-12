@@ -635,6 +635,26 @@ Why a monitor process and not `prctl(PR_SET_PDEATHSIG)`? The flag binds to the
 *creating thread*, and Tor is launched from a worker thread through
 `systemd-run`, so it never fires reliably (see 3.7 for the same reasoning).
 
+### 3.9 Exit-country selection
+
+Tor restricts its exits with `ExitNodes {CC}` + `StrictNodes 1`, but that only
+works if Tor has a **GeoIP database** to turn a country code into relay
+identities.  TorVeil:
+
+* finds a `geoip` file locally (`tor-geoipdb`'s `/usr/share/tor/geoip`, or a
+  Tor Browser bundle) — no download, no network;
+* writes `GeoIPFile <path>` + `ExitNodes {CC}` + `StrictNodes 1`, and
+  **fails loudly** if a country was requested but no database exists (silently
+  ignoring the request would be a surprise leak);
+* after connecting, asks **Tor itself** for the exit's country
+  (`GETINFO ip-to-country/<exit-ip>`) instead of trusting an external
+  geolocation API.  That is the same database Tor used to honour `ExitNodes`,
+  so it is authoritative and needs no network round-trip.
+
+`StrictNodes 1` means Tor will not silently fall back to another country; if no
+exit in the chosen country is reachable the circuit simply does not build,
+which is the honest behaviour.
+
 ---
 
 
