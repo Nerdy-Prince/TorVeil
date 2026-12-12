@@ -8,7 +8,7 @@ APP_NAME = "TorVeil"
 APP_ID = "io.github.NerdyPrince.TorVeil"
 APP_SLUG = "torveil"
 APP_TAGLINE = "Route your whole Linux system through the Tor network."
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 # --- Maker identity (Nerdy Prince) -----------------------------------------
 AUTHOR = "Nerdy Prince"
