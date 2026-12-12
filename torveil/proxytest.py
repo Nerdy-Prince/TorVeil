@@ -25,12 +25,32 @@ from torveil.tor_manager import TorManager
 
 
 def run(args, timeout=90, env=None):
+    """Run a command; kill the whole process group on timeout.
+
+    A killed ``pkexec`` leaves a grandchild holding stdout, which makes a
+    plain ``subprocess.run(timeout=…)`` block forever.
+    """
+    import signal
+
     try:
-        p = subprocess.run(args, capture_output=True, text=True,
-                           timeout=timeout, env=env)
-        return p.returncode, p.stdout.strip(), p.stderr.strip()
-    except (OSError, subprocess.SubprocessError) as e:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env,
+                                start_new_session=True)
+    except OSError as e:
         return 1, "", str(e)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return proc.returncode, out.strip(), err.strip()
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        return 1, "", "(timed out)"
 
 
 def browser_via_system_proxy(url: str) -> str:

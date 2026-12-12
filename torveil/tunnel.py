@@ -43,7 +43,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import config, nftrules
+from . import config, nftrules, proc
 
 TABLE = nftrules.TABLE
 STATE_FILE = config.STATE_DIR / "tunnel_state.json"
@@ -195,17 +195,16 @@ class TunnelManager:
             if self.kill_switch:
                 args += ["--kill-switch"]
 
-        try:
-            p = subprocess.run(["pkexec", *args], capture_output=True,
-                               text=True, timeout=300)
-        except (OSError, subprocess.SubprocessError) as e:
-            return False, f"pkexec failed: {e}"
-        if p.returncode == 0:
+        r = proc.run(["pkexec", *args], timeout=300)
+        if r.timed_out:
+            return False, ("Administrator authentication timed out — the "
+                           "tunnel was not enabled.")
+        if r.returncode == 0:
             if action == "apply":
                 self._write_state()
             return True, f"tunnel {action} ok (via pkexec)."
-        err = (p.stderr or p.stdout or "").strip()
-        if p.returncode in (126, 127):
+        err = (r.stderr or r.stdout or "").strip()
+        if r.returncode in (126, 127):
             return False, ("Administrator authentication was cancelled — "
                            "the tunnel was not enabled.")
         return False, (err or "Authentication cancelled or failed.")

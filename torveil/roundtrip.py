@@ -14,9 +14,32 @@ import time
 from torveil.controller import Controller, Mode
 
 
-def sh(args):
-    p = subprocess.run(args, capture_output=True, text=True, timeout=30)
-    return (p.stdout + p.stderr).strip()
+def sh(args, timeout=40):
+    """Run a command with a hard timeout that also kills its children.
+
+    ``subprocess.run(timeout=…)`` only kills the direct child; a killed
+    ``pkexec`` leaves a grandchild holding the pipe, and the read blocks
+    forever.  Own session + killpg avoids that.
+    """
+    import os
+    import signal
+
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True,
+                            start_new_session=True)
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return out.strip()
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        return "(timed out)"
 
 
 def main():

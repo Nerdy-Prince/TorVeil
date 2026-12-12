@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from . import config
+from . import config, proc
 
 PROXY_STATE_FILE = config.STATE_DIR / "proxy_state.json"
 ENV_FILE = config.CONFIG_DIR / "proxy.env"
@@ -340,14 +340,11 @@ class ProxyManager:
         if action == "on":
             args += ["--host", self.http_host, "--port", str(self.http_port),
                      "--socks", str(self.socks_port)]
-        try:
-            p = subprocess.run(args, capture_output=True, text=True,
-                               timeout=timeout)
-        except subprocess.TimeoutExpired:
+        r = proc.run(args, timeout=timeout)
+        if r.timed_out:
             return True, ("browser policy skipped (no admin answer — the rest "
                           "of the system is still proxied)")
-        except (OSError, subprocess.SubprocessError) as e:
-            return True, f"browser policy skipped ({e})"
+        p = r
         if p.returncode == 0:
             return True, ("browser policy applied" if action == "on"
                           else "browser policy removed")

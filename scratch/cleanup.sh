@@ -31,16 +31,18 @@ sys.exit(main(['off']))
 " >/dev/null 2>&1 || echo "  (browser policy cleanup skipped — needs admin)"
 fi
 
-# Firewall: only touch it (and only ask for a password) when a tunnel was
-# actually applied — the state file is written by the privileged helper.
+# Firewall: disabling a tunnel normally removes the table already, so this is
+# only a safety net. Never raise a password prompt unless asked explicitly —
+# a silent prompt is what made this script look "hung".
 STATE="$HOME/.local/state/torveil/tunnel_state.json"
-if [ -f "$STATE" ] || nft list table inet torveil >/dev/null 2>&1
-then
-  if timeout 40 pkexec nft delete table inet torveil 2>/dev/null; then
-    echo "  firewall table removed"
-  fi
+if [ "$1" = "--force-root" ]; then
+  timeout 40 pkexec nft delete table inet torveil 2>/dev/null \
+    && echo "  firewall table removed"
+  rm -f "$STATE"
+elif [ -f "$STATE" ]; then
+  echo "  tunnel state file found — run this to clear it:"
+  echo "    sudo nft delete table inet torveil && rm -f $STATE"
 fi
-rm -f "$STATE"
 
 echo "--- state ---"
 echo "proxy mode: $(gsettings get org.gnome.system.proxy mode 2>/dev/null)"
@@ -49,6 +51,8 @@ ls "$HOME/.config/environment.d/torveil.conf" >/dev/null 2>&1 \
   && echo "env.d REMAINS" || echo "env.d clean"
 echo "tor procs: $(pgrep -x tor | tr '\n' ' ')"
 echo "app procs: $(pgrep -f 'python3 -m torveil' | tr '\n' ' ')"
-nft list tables 2>/dev/null | grep -q torveil \
-  && echo "firewall REMAINS (needs admin: sudo nft delete table inet torveil)" \
-  || echo "firewall clean"
+if nft list tables 2>/dev/null | grep -q torveil; then
+  echo "firewall REMAINS (needs admin: sudo nft delete table inet torveil)"
+else
+  echo "firewall clean"
+fi

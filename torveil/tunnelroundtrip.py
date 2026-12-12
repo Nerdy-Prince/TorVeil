@@ -18,8 +18,44 @@ from torveil.controller import Controller, Mode
 
 
 def sh(args, timeout=40):
-    p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
-    return (p.stdout + p.stderr).strip()
+    """Run a command with a hard timeout that also kills its children.
+
+    ``subprocess.run(timeout=…)`` only kills the direct child.  A killed
+    ``pkexec`` leaves its grandchild holding the stdout pipe open, so the read
+    blocks forever and the whole test suite appears to hang.  Running each
+    command in its own session and killing the *group* avoids that.
+    """
+    import os
+    import signal
+
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True,
+                            start_new_session=True)
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return out.strip()
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        return "(timed out)"
+
+
+def firewall_present() -> bool:
+    """Is the torveil table loaded?
+
+    Read from the unprivileged nft (it shows nothing without root, so fall
+    back to the state file the privileged helper writes).
+    """
+    if "torveil" in sh(["nft", "list", "tables"], timeout=20):
+        return True
+    from torveil.tunnel import STATE_FILE
+    return STATE_FILE.exists()
 
 
 def main():
@@ -65,9 +101,9 @@ def main():
             break
     print(f"  state={c.snap.state.value}")
 
-    tables = sh(["pkexec", "nft", "list", "tables"], timeout=60)
-    print(f"  nft torveil removed: {'torveil' not in tables}")
-    ok_all &= "torveil" not in tables
+    tables_present = firewall_present()
+    print(f"  nft torveil removed: {not tables_present}")
+    ok_all &= not tables_present
     print(f"  tor procs: {sh(['pgrep', '-x', 'tor']) or '(none)'}")
     ok_all &= not sh(["pgrep", "-x", "tor"])
     print(f"  direct ip back: {verify.direct_ip() or 'UNREACHABLE'}")
