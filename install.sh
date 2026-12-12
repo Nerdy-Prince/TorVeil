@@ -173,6 +173,23 @@ else
 fi
 
 # -----------------------------------------------------------------------------
+# 4b) optional: GeoIP database, needed only for exit-country selection.
+# -----------------------------------------------------------------------------
+if python3 - <<'PY'
+import sys
+sys.path.insert(0, "$ROOT".replace("\\", "/"))
+from torveil import geoip
+sys.exit(0 if geoip.find_geoip() else 1)
+PY
+then
+    c_ok "A GeoIP database was found — you can pick an exit country."
+else
+    c_warn "No GeoIP database found. Exit-country selection needs one:"
+    c_warn "  sudo apt install tor-geoipdb    (or keep Tor Browser installed)"
+    c_warn "Everything else works without it."
+fi
+
+# -----------------------------------------------------------------------------
 # 5) boot recovery: never let a crashed session black-hole the next boot.
 # -----------------------------------------------------------------------------
 # If the machine loses power while the tunnel is up, the `inet torveil` table
