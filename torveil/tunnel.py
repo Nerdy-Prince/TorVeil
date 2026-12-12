@@ -117,7 +117,7 @@ class TunnelManager:
         if self.backend() != "nft":
             return False, "nftables (nft) is required for tunnel mode."
         if os.geteuid() != 0:
-            return self._elevated("apply")
+            return self._elevated_supervise()
         try:
             rules = self.rules()
             RULES_FILE.write_text(rules)
@@ -138,6 +138,20 @@ class TunnelManager:
     def revert(self) -> tuple[bool, str]:
         if self.backend() == "none":
             return False, "No firewall backend available."
+        # Fast, password-free path first: tell the armed root supervisor to
+        # stand down.  It deletes the table within ~1 s and needs no auth, so a
+        # normal Disconnect never depends on the polkit cache being warm.
+        self.signal_stop()
+        # Give it a moment; if that worked we are already clean.
+        if not STATE_FILE.exists() or os.geteuid() != 0:
+            waited = 0.0
+            while STATE_FILE.exists() and waited < 5.0:
+                time.sleep(0.2)
+                waited += 0.2
+        if not STATE_FILE.exists():
+            return True, "Transparent tunnel reverted."
+        # Supervisor did not clean up (e.g. it was killed): fall back to an
+        # elevated revert.
         if os.geteuid() != 0:
             return self._elevated("revert")
         try:
@@ -150,6 +164,14 @@ class TunnelManager:
             return True, "Transparent tunnel reverted."
         except OSError as e:
             return False, f"revert failed: {e}"
+
+    @staticmethod
+    def signal_stop() -> None:
+        """Password-free: ask the root supervisor to tear the tunnel down."""
+        try:
+            (config.STATE_DIR / "tunnel_stop").write_text("1")
+        except OSError:
+            pass
 
     def _write_state(self):
         try:
@@ -205,6 +227,41 @@ class TunnelManager:
             self._write_state()
         return True, f"tunnel {action} ok (as administrator)."
 
+    def _elevated_supervise(self) -> tuple[bool, str]:
+        """Apply the rules *and* arm a detached root monitor via pkexec.
+
+        This is what the GUI uses: the root monitor reverts the table if the
+        app ever dies (crash, SIGKILL, logout), so a killed GUI can never leave
+        the machine black-holed.  The in-app watchdog stays as a fast first
+        line of defence (it reacts in ~2 s).
+        """
+        import sys
+
+        if not _have("pkexec"):
+            return self._elevated("apply")
+        root = str(config.PROJECT_ROOT)
+        code = ("import sys; sys.path.insert(0, %r); "
+                "from torveil.tunnelctl import main; sys.exit(main(sys.argv[1:]))"
+                % root)
+        args = [sys.executable, "-c", code, "supervise",
+                "--trans", str(self.trans_port),
+                "--dns", str(self.dns_port),
+                "--virtual-net", self.virtual_net,
+                "--uid", str(os.getuid()),
+                "--state-dir", str(config.STATE_DIR),
+                "--app-pid", str(os.getpid()),
+                "--tor-pid", str(self.tor_pid or 0)]
+        cg = self.cgroup()
+        if cg:
+            args += ["--cgroup", cg]
+        if self.kill_switch:
+            args += ["--kill-switch"]
+        granted, msg = polkit.request_admin(args, timeout=300)
+        if not granted:
+            return False, msg
+        self._write_state()
+        return True, "tunnel apply ok (as administrator)."
+
     def is_active(self) -> bool:
         if not STATE_FILE.exists():
             return False
@@ -216,13 +273,25 @@ class TunnelManager:
 
     # -- fail-safe watchdog -------------------------------------------------
     def watch(self, tor_manager, on_lost=None, interval=2.0):
-        """Revert the tunnel if the Tor process goes away."""
+        """Notify (and best-effort revert) if the Tor process goes away.
+
+        The *authoritative* fail-safe is the detached root supervisor armed at
+        apply time (see :meth:`_elevated_supervise`): it reverts the firewall
+        even if this whole process dies.  This in-app watchdog is only a fast
+        first line of defence, so it must never raise a *new* password prompt —
+        if we are not root we simply report and leave the revert to the
+        supervisor.
+        """
         self._stop.clear()
 
         def _loop():
             while not self._stop.wait(interval):
                 if not tor_manager.is_running():
-                    self.revert()
+                    if os.geteuid() == 0:
+                        self.revert()
+                    # Otherwise: do NOT pop a pkexec dialog from a background
+                    # thread.  The detached root supervisor also watches Tor's
+                    # pid, so it tears the table down within ~1 s by itself.
                     if on_lost:
                         on_lost()
                     break

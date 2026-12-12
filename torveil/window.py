@@ -600,14 +600,23 @@ class MainWindow(Adw.ApplicationWindow):
 
     # -- lifecycle ----------------------------------------------------------
     def _on_close(self, *_):
-        # Revert proxy/tunnel and stop Tor so nothing is left running.
+        # Revert proxy and stop Tor immediately (both are instant and need no
+        # password).  The *tunnel* firewall is NOT reverted here: doing so would
+        # run pkexec on the GUI thread and could pop a password dialog or freeze
+        # the window.  Instead we signal the root supervisor to stand down and
+        # it removes the table within a second — and it also does so on its own
+        # if this process dies for any reason.
         try:
-            self.ctrl.proxy.revert()
+            self.ctrl.proxy.revert(browser_policy=False)
         except Exception:
             pass
         try:
-            if getattr(self.ctrl, "tunnel", None) and self.ctrl.snap.tunnel_active:
-                self.ctrl.tunnel.revert()
+            if getattr(self.ctrl, "snap", None) and self.ctrl.snap.tunnel_active:
+                from . import config
+                try:
+                    (config.STATE_DIR / "tunnel_stop").write_text("1")
+                except OSError:
+                    pass
         except Exception:
             pass
         try:

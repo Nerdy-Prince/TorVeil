@@ -590,6 +590,51 @@ $ kill -9 <app-pid>; sleep 2; kill -0 <tor-pid>  →  PLAIN_DIED / SCOPE_DIED
 
 This is what makes LAN-exposed gateway ports safe to offer without root.
 
+### 3.8 Crash-proof tunnel — the detached root supervisor
+
+The in-app watchdog is not enough for the *transparent tunnel*. It runs as the
+unprivileged app, so if the app is killed (crash, `SIGKILL`, logout, power
+loss) the watchdog dies with it and the `inet torveil` table stays — leaving
+the machine **completely black-holed**. Worse, the in-app watchdog could not
+even revert by itself: reverting needs `nft delete table` as root, which would
+raise a password prompt from a background thread.
+
+TorVeil therefore applies the tunnel through a **supervising helper**:
+
+```
+pkexec python3 -c '…tunnelctl.main…' supervise \
+    --app-pid <pid> --tor-pid <pid> --cgroup <cgroup> …
+```
+
+`supervise` (in `torveil/tunnelctl.py`, the only root code path) does three
+things:
+
+1. applies the ruleset atomically (`nft -f -`),
+2. **double-forks** a detached monitor that is reparented to `init` and so
+   survives the app's death,
+3. that monitor polls once a second and, when *either* the app or Tor is gone,
+   deletes the table and the state files.
+
+It also **self-heals**: if the table vanishes while the app is still running —
+e.g. a second VPN flushes nftables, or a `nft flush ruleset` — the monitor
+re-applies it from the pre-built ruleset. Re-applying only ever touches
+`inet torveil`.
+
+Lifecycle guarantees, all verified by test:
+
+| Event | Result |
+|---|---|
+| Clean Disconnect | app writes `tunnel_stop`; monitor sees it, removes table in ≤1 s, no password needed |
+| App crash / `SIGKILL` | monitor sees the pid gone, removes table in ≤1 s |
+| Tor dies | monitor sees Tor gone, removes table in ≤1 s |
+| Another tool deletes the table | monitor re-applies it |
+| Reboot after power loss | `torveil-cleanup.service` (installed by `install.sh`) deletes any leftover table before the network comes up |
+| App relaunch after a crash | `app.py` also cleans up a leftover table/state in the background |
+
+Why a monitor process and not `prctl(PR_SET_PDEATHSIG)`? The flag binds to the
+*creating thread*, and Tor is launched from a worker thread through
+`systemd-run`, so it never fires reliably (see 3.7 for the same reasoning).
+
 ---
 
 

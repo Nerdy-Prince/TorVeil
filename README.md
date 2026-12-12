@@ -20,7 +20,7 @@ Made with ♥ by **[Nerdy Prince](https://github.com/Nerdy-Prince)** · [@Nerdy_
 | Mode | Root needed? | What it does |
 |------|:-----------:|--------------|
 | 🧩 **System proxy** | ❌ No | Points your desktop at Tor's SOCKS5 (`9050`) and HTTP tunnel (`8118`) ports **and installs a managed policy for Chrome + Firefox** (they ignore the GNOME proxy on XFCE). Every app that respects a proxy now goes through Tor. |
-| 🌐 **Full tunnel** | ✅ Yes | Rewrites `nftables` to redirect **all** TCP + DNS through Tor at the firewall level — for every app, even ones that ignore proxy settings. Outbound IPv6 is dropped instead of leaked, and a fail-safe watchdog reverts if Tor stops. |
+| 🌐 **Full tunnel** | ✅ Yes | Rewrites `nftables` to redirect **all** TCP + DNS through Tor at the firewall level — for every app, even ones that ignore proxy settings. Outbound IPv6 is dropped instead of leaked, and a **detached root supervisor** reverts the rules if Tor *or the app* ever stops — even on a crash or `SIGKILL`. |
 | 🔌 **Gateway** | ❌ No | Runs Tor on **ports you choose** (SOCKS + optional HTTP) and, if you want, binds them to your LAN so **other machines/devices** can point at this computer as a Tor gateway. Tor dies the instant the app exits, so the ports never outlive it. |
 
 Tor itself runs fully in **userspace** from your home directory — no system
@@ -40,7 +40,7 @@ service is installed or modified.
 - 🔄 **New identity** — rotate to a fresh Tor circuit in one click.
 - 📜 **Live activity log** — stream Tor's bootstrap and notices right in the app.
 - 🎨 **Clean libadwaita UI** — status orb, metric cards, dark/light aware, brand footer.
-- 🛟 **Fail-safe tunnel** — firewall rules auto-revert if Tor stops; system proxy is reverted on exit.
+- 🛟 **Crash-proof tunnel** — a detached root supervisor removes the firewall the instant Tor *or the app* stops (revert, crash, `SIGKILL`, logout), and re-asserts it if another tool deletes the table mid-session. A boot-time unit clears any leftover table.
 - 🧰 **Zero hard dependencies** — pure GTK4 + stdlib (uses `curl` for checks, `nft`/`iptables` for the tunnel).
 
 ---
@@ -194,14 +194,24 @@ curl --socks5-hostname 192.168.1.102:9150 https://check.torproject.org/api/ip
 
 > [!WARNING]
 > If you choose "my local network" or "anyone", your Tor port is reachable by
-> other devices. TorVeil ties Tor's lifetime to the app with a kernel
-> parent‑death signal, so **Tor (and the open ports) die the instant the app
-> exits** — even on a crash or `SIGKILL`. Only share on networks you trust.
+> other devices. TorVeil ties Tor's lifetime to the app with a parent‑death
+> watcher, so **Tor (and the open ports) die the instant the app exits** — even
+> on a crash or `SIGKILL`. Only share on networks you trust.
 
 Applied atomically with `nft -f`, and the privileged part is a tiny auditable
 helper (`torveil.tunnelctl`) invoked through `pkexec` — so you get a normal
-graphical admin prompt. A **watchdog** reverts the table the moment Tor exits,
-and a state file lets cleanup run after a crash.
+graphical admin prompt.
+
+> [!IMPORTANT]
+> **The tunnel can never outlive the app.** Applying it arms a *detached root
+> supervisor* (`torveil.tunnelctl supervise`) that watches both the app and Tor
+> and deletes the `inet torveil` table the moment either goes away — so a
+> crash, a `SIGKILL`, or a logout can never leave you black-holed. The
+> supervisor also **re-asserts** the rules if another tool (say, a second VPN)
+> removes the table mid-session, and a boot-time unit clears any leftover table
+> after a power loss. This was verified by killing the app with `SIGKILL` while
+> the tunnel was up and watching the firewall disappear on its own.
+
 
 ---
 

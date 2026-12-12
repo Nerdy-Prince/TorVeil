@@ -100,6 +100,35 @@ def _cleanup_stale_policy_in_background():
         pass
 
 
+def _cleanup_stale_tunnel_in_background():
+    """Remove a leftover firewall table/state from a previous crash.
+
+    The detached root monitor normally cleans up after the app, but if the
+    whole session died (logout, power loss of the monitor, another root tool)
+    a table or a state file could still be around.  Removing it here makes the
+    *next* launch self-healing instead of leaving the machine black-holed.
+    """
+    try:
+        import threading
+
+        from . import config
+        state = config.STATE_DIR / "tunnel_state.json"
+        sup = config.STATE_DIR / "tunnel_supervisor.pid"
+        if not state.exists() and not sup.exists():
+            return
+
+        def _run():
+            from .tunnel import TunnelManager
+            try:
+                TunnelManager().revert()
+            except Exception:
+                pass
+
+        threading.Thread(target=_run, daemon=True).start()
+    except Exception:
+        pass
+
+
 def main(argv=None):
     # If a previous run died without cleanup, undo what we can *without*
     # blocking: gsettings/xfconf/env are instant, but the browser policy needs
@@ -114,6 +143,7 @@ def main(argv=None):
     except Exception:
         pass
     _cleanup_stale_policy_in_background()
+    _cleanup_stale_tunnel_in_background()
 
     app = TorVeilApp()
     return app.run(argv if argv is not None else sys.argv)

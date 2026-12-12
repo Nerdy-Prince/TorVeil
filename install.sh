@@ -172,6 +172,44 @@ else
     c_warn "  sudo apt install mate-polkit"
 fi
 
+# -----------------------------------------------------------------------------
+# 5) boot recovery: never let a crashed session black-hole the next boot.
+# -----------------------------------------------------------------------------
+# If the machine loses power while the tunnel is up, the `inet torveil` table
+# would survive into the next boot and block all networking.  This oneshot unit
+# removes it (and any stale state file) before the network comes up.
+BOOT_UNIT_SRC="$ROOT/scratch/torveil-boot-cleanup.sh"
+BOOT_UNIT_DST="/usr/local/libexec/torveil-boot-cleanup"
+BOOT_SERVICE="/etc/systemd/system/torveil-cleanup.service"
+if [ -f "$BOOT_UNIT_SRC" ] && [ ! -f "$BOOT_SERVICE" ]; then
+    c_info "Installing boot-time firewall recovery (one password prompt)…"
+    if pkexec install -m 755 "$BOOT_UNIT_SRC" "$BOOT_UNIT_DST" 2>/dev/null \
+       && pkexec tee "$BOOT_SERVICE" >/dev/null <<'UNIT'
+[Unit]
+Description=TorVeil — remove a leftover Tor tunnel firewall table
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/torveil-boot-cleanup
+RemainAfterExit=no
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    then
+        pkexec systemctl daemon-reload 2>/dev/null || true
+        pkexec systemctl enable torveil-cleanup.service 2>/dev/null || true
+        c_ok "Boot recovery enabled (a crash can never black-hole the next boot)."
+    else
+        c_warn "Boot recovery not installed — a power loss mid-tunnel could"
+        c_warn "leave the firewall table behind. Remove it manually with:"
+        c_warn "  sudo nft delete table inet torveil"
+    fi
+fi
+
 c_info "Done. Launch TorVeil from your app menu, or run: torveil"
 echo
 echo "  TorVeil asks for administrator rights when it opens, so the tunnel"
