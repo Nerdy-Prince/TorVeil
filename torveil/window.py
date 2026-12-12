@@ -686,6 +686,10 @@ class MainWindow(Adw.ApplicationWindow):
                           for u in s.gateway_urls.values()) + " (shared)",
                 sub="Gateway")
 
+        # Keep the country note in sync with connect state.
+        if getattr(self, "country_note", None) is not None:
+            self._update_country_note()
+
     # -- lifecycle ----------------------------------------------------------
     def _on_close(self, *_):
         # Revert proxy and stop Tor immediately (both are instant and need no
