@@ -598,6 +598,16 @@ class MainWindow(Adw.ApplicationWindow):
         about.set_transient_for(self)
         about.present()
 
+    def _set_mode_buttons_sensitive(self, sensitive: bool):
+        """While connecting/connected, freeze the mode switch.
+
+        Changing mode mid-session would leave the running Tor serving the old
+        configuration; the change only takes effect on the next connect, which
+        is confusing.  Locking the selector makes that impossible.
+        """
+        for b in (self.mode_group, self.mode_tunnel, self.mode_gateway):
+            b.set_sensitive(sensitive)
+
     def _mode_changed(self, btn):
         if not btn.get_active():
             return
@@ -659,6 +669,10 @@ class MainWindow(Adw.ApplicationWindow):
             self.orb.set_state("error", "Problem")
             self.big_btn.set_label("Retry")
             self.big_btn.set_sensitive(True)
+
+        # Freeze the mode selector while a session is starting/active.
+        self._set_mode_buttons_sensitive(s.state == State.STOPPED
+                                         or s.state == State.ERROR)
 
         self.status_lbl.set_text(
             f"{s.summary}   ({s.progress}%)" if s.state == State.STARTING
