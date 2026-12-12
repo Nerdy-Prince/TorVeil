@@ -252,7 +252,11 @@ def check_tunnel(timeout: float = 30) -> Verdict:
     redirect.
     """
     v = Verdict()
-    v.direct_ip = direct_ip()
+    # NOTE: with the tunnel active, a *direct* request is also redirected, so
+    # "your real IP" cannot be measured here — it would just show the Tor exit.
+    # We therefore leave direct_ip empty in tunnel mode to avoid lying to the
+    # user; the pre-tunnel IP is shown by the caller from before connecting.
+    v.direct_ip = ""
     try:
         data = curl_json(TOR_CHECK_API, timeout=timeout, clean_env=True)
         v.via_proxy = True

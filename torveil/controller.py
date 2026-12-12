@@ -241,6 +241,14 @@ class Controller:
 
             if transparent:
                 # Full tunnel: apply system-wide firewall rules (needs root).
+                # Capture the real IP *before* the firewall goes up — once the
+                # tunnel is active even a "direct" request is redirected, so
+                # this is the last moment it can be measured.
+                if not self.snap.direct_ip:
+                    try:
+                        self.snap.direct_ip = verify.direct_ip()
+                    except Exception:
+                        pass
                 self._log("Applying transparent tunnel rules…")
                 from .tunnel import TunnelManager
                 if reuse and not self.tor.tor_pid:
@@ -312,8 +320,12 @@ class Controller:
             v = verify.check_tunnel()
         else:
             v = verify.check(config.SOCKS_PORT, config.HTTP_PORT)
+        if not v.ok and tunnel and self.snap.direct_ip:
+            # Keep the pre-tunnel real IP visible even though verify leaves it
+            # blank in tunnel mode.
+            v.direct_ip = self.snap.direct_ip
         self.snap.exit_ip = v.ip
-        self.snap.direct_ip = v.direct_ip
+        self.snap.direct_ip = v.direct_ip or self.snap.direct_ip
         self.snap.is_tor = v.is_tor
         self.snap.detail = v.detail
 
@@ -433,8 +445,12 @@ class Controller:
         v = (verify.check_tunnel()
              if self.snap.mode == Mode.TUNNEL and self.snap.tunnel_active
              else verify.check(config.SOCKS_PORT, config.HTTP_PORT))
+        if not v.ok and tunnel and self.snap.direct_ip:
+            # Keep the pre-tunnel real IP visible even though verify leaves it
+            # blank in tunnel mode.
+            v.direct_ip = self.snap.direct_ip
         self.snap.exit_ip = v.ip
-        self.snap.direct_ip = v.direct_ip
+        self.snap.direct_ip = v.direct_ip or self.snap.direct_ip
         self.snap.is_tor = v.is_tor
         self.snap.detail = v.detail
 
