@@ -16,6 +16,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -82,7 +83,8 @@ class TorManager:
     def write_torrc(self, *, socks=config.SOCKS_PORT, http=config.HTTP_PORT,
                     control=config.CONTROL_PORT, trans=config.TRANS_PORT,
                     dns=None, transparent=False,
-                    bridges=None, extra_lines=None) -> Path:
+                    bridges=None, extra_lines=None,
+                    gateway=None) -> Path:
         config.ensure_dirs()
         if dns is None:
             dns = config.free_udp_port()
@@ -119,6 +121,10 @@ class TorManager:
                 lines.append(f"ClientTransportPlugin snowflake exec {pt}/snowflake-client")
         if extra_lines:
             lines += list(extra_lines)
+        if gateway is not None and getattr(gateway, "enabled", False):
+            # Gateway mode: extra listeners on the user's chosen ports.
+            from .gateway import torrc_lines
+            lines += torrc_lines(gateway, want_transparent=transparent)
 
         config.TORRC_PATH.write_text("\n".join(lines) + "\n")
         return config.TORRC_PATH
@@ -232,6 +238,47 @@ class TorManager:
     def _systemd_run(self) -> Optional[str]:
         return shutil.which("systemd-run")
 
+    # A tiny trampoline that runs the real Tor as its child and kills it the
+    # moment this app (the grandparent) disappears — on a crash, SIGKILL, or
+    # logout.  We use a watcher process instead of ``preexec_fn`` +
+    # PR_SET_PDEATHSIG because that flag binds to the *creating thread* (Tor is
+    # launched from a worker thread) and, in scope mode, the direct parent is
+    # ``systemd-run`` rather than the app — so it never fired.
+    _WATCHER = (
+        "import os, signal, subprocess, sys, threading, time\n"
+        "ppid = int(os.environ.get('TORVEIL_PARENT_PID', '0') or 0)\n"
+        "child = subprocess.Popen(sys.argv[1:])\n"
+        "def _fwd(signum, frame):\n"
+        "    try:\n"
+        "        child.terminate()\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "for _s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):\n"
+        "    try:\n"
+        "        signal.signal(_s, _fwd)\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "def _watch():\n"
+        "    while child.poll() is None:\n"
+        "        time.sleep(1)\n"
+        "        if ppid and not os.path.exists('/proc/%d' % ppid):\n"
+        "            try:\n"
+        "                child.terminate()\n"
+        "            except Exception:\n"
+        "                pass\n"
+        "            return\n"
+        "threading.Thread(target=_watch, daemon=True).start()\n"
+        "sys.exit(child.wait())\n"
+    )
+
+    def _die_with_parent(self, cmd: list) -> list:
+        """Wrap *cmd* so Tor dies with the app (crash/SIGKILL/logout).
+
+        Without this, killing the app would leave Tor running — and, in
+        Gateway mode, leave SOCKS/HTTP ports open on the LAN.
+        """
+        return [sys.executable, "-c", self._WATCHER, *cmd]
+
     def _resolve_scope_pid(self) -> Optional[int]:
         """Get the MainPID of our systemd user scope."""
         for _ in range(40):
@@ -283,7 +330,7 @@ class TorManager:
         return False
 
     def start(self, *, transparent=False, bridges=None, extra_lines=None,
-              use_scope=False) -> tuple[bool, str]:
+              use_scope=False, gateway=None) -> tuple[bool, str]:
         with self._lock:
             if self.is_running():
                 return False, "Tor is already running."
@@ -293,7 +340,8 @@ class TorManager:
                                "Tor Expert Bundle under vendor/tor.")
             config.ensure_dirs()
             torrc = self.write_torrc(transparent=transparent, bridges=bridges,
-                                     extra_lines=extra_lines)
+                                     extra_lines=extra_lines,
+                                     gateway=gateway)
             try:
                 config.LOG_PATH.unlink()
             except OSError:
@@ -301,6 +349,12 @@ class TorManager:
             self.progress = 0
             self.summary = "Starting…"
             env = dict(os.environ)
+            # Our watcher (see _die_with_parent) watches this pid so Tor dies
+            # with the app even across the systemd-run layer.
+            env["TORVEIL_PARENT_PID"] = str(os.getpid())
+            # Off the app's own "Controlling terminal"; the app is a GUI, so
+            # this is only hygiene.
+            env.pop("TERM", None)
             pt = self.pt_dir()
             if pt:
                 env["PATH"] = pt + os.pathsep + env.get("PATH", "")
@@ -326,7 +380,7 @@ class TorManager:
                     self.proc = subprocess.Popen(
                         ["systemd-run", "--user", "--scope", "--collect",
                          "--unit", config.SCOPE_UNIT.split(".")[0],
-                         binary, "-f", str(torrc)],
+                         *self._die_with_parent([binary, "-f", str(torrc)])],
                         stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
                         env=env, start_new_session=True)
                     pid = self._resolve_scope_pid()
@@ -341,8 +395,10 @@ class TorManager:
                         return False, ("Could not isolate Tor in its own cgroup "
                                        "(tunnel mode needs this). Try again.")
                 else:
+                    # Tie Tor's lifetime to ours (see _die_with_parent).
+                    cmd = self._die_with_parent([binary, "-f", str(torrc)])
                     self.proc = subprocess.Popen(
-                        [binary, "-f", str(torrc)],
+                        cmd,
                         stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
                         env=env, start_new_session=True)
                     self.tor_pid = self.proc.pid

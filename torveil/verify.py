@@ -36,6 +36,7 @@ class Verdict:
     direct_ip: str = ""
     detail: str = ""
     sources: dict = field(default_factory=dict)
+    socks_port: int = 0
 
     @property
     def ok(self) -> bool:
@@ -118,6 +119,50 @@ def direct_ip() -> str:
 
 
 # --- main check -------------------------------------------------------------
+def check_port(port: int, host: str = "127.0.0.1", socks: bool = True,
+               timeout: float = 25) -> Verdict:
+    """Verify a *gateway* port (SOCKS or HTTP) really exits through Tor.
+
+    Used by Gateway mode, where the listener may be on a LAN address and on a
+    port the user chose — neither of which is knowable in advance.
+    """
+    v = Verdict()
+    v.direct_ip = direct_ip()
+    v.socks_port = port
+
+    endpoint = (f"{host}:{port}" if socks else f"http://{host}:{port}")
+    try:
+        data = curl_json(TOR_CHECK_API,
+                         socks=endpoint if socks else None,
+                         http_proxy=None if socks else endpoint,
+                         timeout=timeout)
+        v.via_proxy = True
+        v.ip = str(data.get("IP", ""))
+        v.is_tor = bool(data.get("IsTor"))
+        v.sources["via_gateway"] = data
+        v.detail = ("Traffic exits through the Tor network."
+                    if v.is_tor else
+                    "The gateway carries traffic but the exit is not Tor.")
+        return v
+    except Exception as e:
+        last = str(e)
+    try:
+        ip = _parse_trace(curl_text(IP_ECHO_TRACE,
+                                    socks=endpoint if socks else None,
+                                    http_proxy=None if socks else endpoint,
+                                    timeout=timeout))
+        v.via_proxy = bool(ip)
+        v.ip = ip
+        v.is_tor = bool(ip) and bool(v.direct_ip) and ip != v.direct_ip
+        v.detail = ("Gateway changes your exit IP but the Tor confirmation "
+                    "endpoint was unreachable.")
+        return v
+    except Exception as e:
+        last = f"{last}; {e}"
+    v.detail = f"Gateway verification failed: {last}"
+    return v
+
+
 def check(socks_port: int = 9050, http_port: int = 8118,
           host: str = "127.0.0.1", timeout: float = 25) -> Verdict:
     """Verify that traffic really exits through Tor.

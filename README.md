@@ -15,12 +15,13 @@ Made with ♥ by **[Nerdy Prince](https://github.com/Nerdy-Prince)** · [@Nerdy_
 ## What it is
 
 **TorVeil** is a beautiful Linux desktop app that sends your traffic through the
-**Tor anonymity network**. It ships two routing modes behind one clean UI:
+**Tor anonymity network**. It ships three routing modes behind one clean UI:
 
 | Mode | Root needed? | What it does |
 |------|:-----------:|--------------|
 | 🧩 **System proxy** | ❌ No | Points your desktop at Tor's SOCKS5 (`9050`) and HTTP tunnel (`8118`) ports **and installs a managed policy for Chrome + Firefox** (they ignore the GNOME proxy on XFCE). Every app that respects a proxy now goes through Tor. |
 | 🌐 **Full tunnel** | ✅ Yes | Rewrites `nftables` to redirect **all** TCP + DNS through Tor at the firewall level — for every app, even ones that ignore proxy settings. Outbound IPv6 is dropped instead of leaked, and a fail-safe watchdog reverts if Tor stops. |
+| 🔌 **Gateway** | ❌ No | Runs Tor on **ports you choose** (SOCKS + optional HTTP) and, if you want, binds them to your LAN so **other machines/devices** can point at this computer as a Tor gateway. Tor dies the instant the app exits, so the ports never outlive it. |
 
 Tor itself runs fully in **userspace** from your home directory — no system
 service is installed or modified.
@@ -34,7 +35,7 @@ service is installed or modified.
 ## Features
 
 - 🔒 **One-click connect** — starts a userspace Tor daemon, bootstraps, and applies routing.
-- 🧩 **Two modes** — system-wide proxy (safe, no root) or full transparent tunnel (root).
+- 🧩 **Three modes** — system-wide proxy (safe, no root), full transparent tunnel (root), or a LAN-shareable Tor gateway on custom ports.
 - 🌍 **Live verification** — shows your **exit IP** vs your **real IP** and confirms the exit is a Tor node.
 - 🔄 **New identity** — rotate to a fresh Tor circuit in one click.
 - 📜 **Live activity log** — stream Tor's bootstrap and notices right in the app.
@@ -173,6 +174,30 @@ Notable, deliberate details:
 - Tor's own ports are never exempted by *port number* (a trivial leak); the
   cgroup-v2 match is what protects Tor.
 
+### Gateway mode (no root)
+
+Gateway mode turns this machine into a **Tor access point**. You pick the SOCKS
+port (always) and an optional HTTP CONNECT port, and choose who may reach them:
+
+| "Allow from" | `SocksPolicy` / `HTTPTunnelPort` bind |
+|---|---|
+| This computer only | `127.0.0.1:<port>` |
+| My local network | `0.0.0.0:<port>` + `SocksPolicy accept <lan-cidr>` |
+| Anyone (public) | `0.0.0.0:<port>` + `SocksPolicy accept *` |
+
+Other apps — or a phone/tablet on the same Wi‑Fi — then point at this machine:
+
+```bash
+curl --socks5-hostname 192.168.1.102:9150 https://check.torproject.org/api/ip
+# {"IsTor":true,"IP":"…"}
+```
+
+> [!WARNING]
+> If you choose "my local network" or "anyone", your Tor port is reachable by
+> other devices. TorVeil ties Tor's lifetime to the app with a kernel
+> parent‑death signal, so **Tor (and the open ports) die the instant the app
+> exits** — even on a crash or `SIGKILL`. Only share on networks you trust.
+
 Applied atomically with `nft -f`, and the privileged part is a tiny auditable
 helper (`torveil.tunnelctl`) invoked through `pkexec` — so you get a normal
 graphical admin prompt. A **watchdog** reverts the table the moment Tor exits,
@@ -199,7 +224,7 @@ torveil/
 │   ├── config.py         # paths, ports, defaults
 │   ├── brand.py          # identity / links (Nerdy Prince)
 │   ├── selftest.py       # headless core self-test
-│   ├── proxytest.py      # proxy mode incl. real browsers
+│   ├── gatewaytest.py    # gateway mode on custom ports
 │   ├── roundtrip.py      # connect → disconnect leaves nothing behind
 │   ├── tunneltest.py     # tunnel mode end-to-end
 │   ├── tunnelroundtrip.py# tunnel connect → disconnect via the Controller

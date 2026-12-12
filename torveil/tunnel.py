@@ -43,7 +43,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import config, nftrules, proc
+from . import config, nftrules, polkit
 
 TABLE = nftrules.TABLE
 STATE_FILE = config.STATE_DIR / "tunnel_state.json"
@@ -173,7 +173,6 @@ class TunnelManager:
         if not _have("pkexec"):
             return False, ("Full-tunnel mode needs administrator rights, and "
                            "pkexec is unavailable. Run TorVeil via sudo instead.")
-
         # pkexec scrubs the environment, so PYTHONPATH is gone by the time the
         # helper starts.  Bake the repo root into the -c snippet instead.
         root = str(config.PROJECT_ROOT)
@@ -194,20 +193,17 @@ class TunnelManager:
                 args += ["--cgroup", cg]
             if self.kill_switch:
                 args += ["--kill-switch"]
+        else:  # revert — must be told which state file to delete
+            args += ["--uid", str(os.getuid()),
+                     "--state-dir", str(config.STATE_DIR)]
 
-        r = proc.run(["pkexec", *args], timeout=300)
-        if r.timed_out:
-            return False, ("Administrator authentication timed out — the "
-                           "tunnel was not enabled.")
-        if r.returncode == 0:
-            if action == "apply":
-                self._write_state()
-            return True, f"tunnel {action} ok (via pkexec)."
-        err = (r.stderr or r.stdout or "").strip()
-        if r.returncode in (126, 127):
-            return False, ("Administrator authentication was cancelled — "
-                           "the tunnel was not enabled.")
-        return False, (err or "Authentication cancelled or failed.")
+        r = polkit.request_admin([*args], timeout=300)
+        granted, msg = r
+        if not granted:
+            return False, msg
+        if action == "apply":
+            self._write_state()
+        return True, f"tunnel {action} ok (as administrator)."
 
     def is_active(self) -> bool:
         if not STATE_FILE.exists():

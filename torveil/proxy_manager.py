@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from . import config, proc
+from . import config, polkit, proc
 
 PROXY_STATE_FILE = config.STATE_DIR / "proxy_state.json"
 ENV_FILE = config.CONFIG_DIR / "proxy.env"
@@ -336,21 +336,18 @@ class ProxyManager:
         code = ("import sys; sys.path.insert(0, %r); "
                 "from torveil.policyctl import main; sys.exit(main(sys.argv[1:]))"
                 % str(config.PROJECT_ROOT))
-        args = ["pkexec", sys.executable, "-c", code, action]
+        helper = [sys.executable, "-c", code, action]
         if action == "on":
-            args += ["--host", self.http_host, "--port", str(self.http_port),
-                     "--socks", str(self.socks_port)]
-        r = proc.run(args, timeout=timeout)
-        if r.timed_out:
-            return True, ("browser policy skipped (no admin answer — the rest "
-                          "of the system is still proxied)")
-        p = r
-        if p.returncode == 0:
+            helper += ["--host", self.http_host, "--port", str(self.http_port),
+                       "--socks", str(self.socks_port)]
+
+        # polkit.request_admin guarantees a graphical agent (starting one if
+        # the desktop forgot to) and returns promptly on cancel/timeout.
+        granted, msg = polkit.request_admin(helper, timeout=timeout)
+        if granted:
             return True, ("browser policy applied" if action == "on"
                           else "browser policy removed")
-        if p.returncode in (126, 127):
-            return True, "browser policy skipped (auth cancelled)"
-        return True, (p.stderr.strip() or "browser policy skipped")
+        return True, f"browser policy skipped ({msg})"
 
     def _apply_browser_policy(self) -> tuple[bool, str]:
         return self._elevate_policy("on")

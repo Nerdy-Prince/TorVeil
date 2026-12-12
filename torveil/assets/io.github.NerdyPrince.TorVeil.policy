@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  TorVeil — policy for the launch-time administrator check.
+
+  The dialog text is user visible, so it names the app and says what the
+  rights are for.  Nothing here grants blanket access: the check only runs
+  `torveil admincheck`, which changes nothing, and the operations that do
+  change the system (torveil.tunnelctl, torveil.policyctl) still prompt
+  through the standard org.freedesktop.policykit.exec action.
+
+  Install to: /usr/share/polkit-1/actions/io.github.NerdyPrince.TorVeil.policy
+  (install.sh does this when it can; the app works without it.)
+-->
+<policyconfig>
+
+  <vendor>Nerdy Prince</vendor>
+  <vendor_url>https://github.com/Nerdy-Prince</vendor_url>
+
+  <action id="io.github.NerdyPrince.TorVeil.admin">
+    <description>Grant TorVeil administrator rights</description>
+    <message>Authentication is required so TorVeil can set up the Tor tunnel and the browser proxy settings.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/python3</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
+</policyconfig>

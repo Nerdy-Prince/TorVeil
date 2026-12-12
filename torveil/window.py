@@ -15,6 +15,7 @@ Layout (top → bottom):
 from __future__ import annotations
 
 import subprocess
+import threading
 import time
 
 import gi
@@ -42,6 +43,11 @@ class MainWindow(Adw.ApplicationWindow):
         self.connect("close-request", self._on_close)
         self._on_update(self.ctrl.snap)
 
+        # Ask for administrator rights as soon as the window is on screen, so
+        # the password dialog appears immediately instead of surfacing later
+        # in the middle of connecting.
+        GLib.timeout_add(400, self._request_admin_on_launch)
+
         # Test/demo hook: auto-connect shortly after launch.
         import os
         if os.environ.get("TORVEIL_AUTOCONNECT") == "1":
@@ -50,6 +56,30 @@ class MainWindow(Adw.ApplicationWindow):
     def _auto_connect(self):
         self.ctrl.connect()
         return False
+
+    # -- administrator rights ------------------------------------------------
+    def _request_admin_on_launch(self):
+        """Show the polkit password dialog right after the window appears."""
+        threading.Thread(target=self._admin_worker, daemon=True).start()
+        return False
+
+    def _admin_worker(self):
+        from . import polkit
+
+        ok, msg = polkit.ensure_agent()
+        if not ok:
+            GLib.idle_add(self._log_idle, f"[admin] {msg}")
+            return
+
+        ok, msg = polkit.prime()
+        if ok:
+            GLib.idle_add(self._log_idle,
+                          "[admin] Administrator rights confirmed — tunnel "
+                          "mode is ready.")
+        else:
+            GLib.idle_add(self._log_idle,
+                          f"[admin] {msg} — proxy mode still works without "
+                          "admin rights.")
 
     # -- CSS ----------------------------------------------------------------
     def _load_css(self):
@@ -199,17 +229,142 @@ class MainWindow(Adw.ApplicationWindow):
             "Routes ALL traffic at the firewall level (needs admin rights). "
             "Ready to enable when you choose to test it.")
 
+        self.mode_gateway = Gtk.ToggleButton(label="🔌  Gateway")
+        self.mode_gateway.add_css_class("tv-mode-btn")
+        self.mode_gateway.set_group(self.mode_group)
+        self.mode_gateway.set_tooltip_text(
+            "Shares Tor on a port you choose, so other apps — or other "
+            "devices on your network — can use this machine as a gateway.")
+
         self.mode_group.connect("toggled", self._mode_changed)
         self.mode_tunnel.connect("toggled", self._mode_changed)
+        self.mode_gateway.connect("toggled", self._mode_changed)
         row.append(self.mode_group)
         row.append(self.mode_tunnel)
+        row.append(self.mode_gateway)
         box.append(row)
+
+        # Gateway settings, only visible in that mode.
+        self.gateway_box = self._build_gateway_box()
+        self.gateway_box.set_visible(False)
+        box.append(self.gateway_box)
 
         self.mode_hint = Gtk.Label()
         self.mode_hint.add_css_class("tv-subtle")
         box.append(self.mode_hint)
         self._update_mode_hint()
         return box
+
+    def _build_gateway_box(self) -> Gtk.Widget:
+        """Port + exposure controls for Gateway mode."""
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card.add_css_class("tv-card")
+        card.set_halign(Gtk.Align.FILL)
+
+        title = Gtk.Label(label="SHARE TOR ON A PORT")
+        title.add_css_class("tv-card-title")
+        title.set_xalign(0)
+        card.append(title)
+
+        cfg = self.ctrl.gateway
+
+        # -- listeners -----------------------------------------------------
+        listen_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.gw_socks_check = Gtk.CheckButton(label="SOCKS5")
+        self.gw_socks_check.set_active(cfg.open_socks)
+        self.gw_socks_port = Gtk.SpinButton.new_with_range(1024, 65535, 1)
+        self.gw_socks_port.set_value(cfg.socks_port)
+        self.gw_socks_port.set_width_chars(6)
+
+        self.gw_http_check = Gtk.CheckButton(label="HTTP")
+        self.gw_http_check.set_active(cfg.open_http)
+        self.gw_http_port = Gtk.SpinButton.new_with_range(1024, 65535, 1)
+        self.gw_http_port.set_value(cfg.http_port)
+        self.gw_http_port.set_width_chars(6)
+
+        listen_row.append(self.gw_socks_check)
+        listen_row.append(self.gw_socks_port)
+        listen_row.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+        listen_row.append(self.gw_http_check)
+        listen_row.append(self.gw_http_port)
+        card.append(listen_row)
+
+        # -- exposure ------------------------------------------------------
+        exp_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        exp_row.append(Gtk.Label(label="Allow from:"))
+        self.gw_scope = Gtk.DropDown.new_from_strings(
+            ["This machine only", "Local network", "Anywhere (risky)"])
+        self.gw_scope.set_selected(
+            {"local": 0, "lan": 1, "anywhere": 2}.get(cfg.scope, 0))
+        exp_row.append(self.gw_scope)
+        card.append(exp_row)
+
+        self.gw_note = Gtk.Label()
+        self.gw_note.add_css_class("tv-subtle")
+        self.gw_note.set_xalign(0)
+        self.gw_note.set_wrap(True)
+        card.append(self.gw_note)
+
+        # -- actions -------------------------------------------------------
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        apply_btn = Gtk.Button(label="Apply")
+        apply_btn.add_css_class("flat")
+        apply_btn.connect("clicked", self._apply_gateway)
+        btn_row.append(apply_btn)
+        self.gw_status = Gtk.Label()
+        self.gw_status.add_css_class("tv-subtle")
+        self.gw_status.set_xalign(0)
+        self.gw_status.set_hexpand(True)
+        self.gw_status.set_wrap(True)
+        btn_row.append(self.gw_status)
+        card.append(btn_row)
+
+        for w in (self.gw_socks_check, self.gw_http_check):
+            w.connect("toggled", self._gw_inputs_changed)
+        for w in (self.gw_socks_port, self.gw_http_port):
+            w.connect("value-changed", self._gw_inputs_changed)
+        self._update_gateway_note()
+        return card
+
+    def _gw_inputs_changed(self, _w=None):
+        self._update_gateway_note()
+
+    def _gateway_from_inputs(self):
+        from .gateway import GatewayConfig
+
+        scope = ["local", "lan", "anywhere"][self.gw_scope.get_selected()]
+        return GatewayConfig(
+            enabled=True,
+            socks_port=int(self.gw_socks_port.get_value()),
+            http_port=int(self.gw_http_port.get_value()),
+            bind_all=scope != "local",
+            scope=scope,
+            open_socks=self.gw_socks_check.get_active(),
+            open_http=self.gw_http_check.get_active(),
+        )
+
+    def _update_gateway_note(self):
+        cfg = self._gateway_from_inputs()
+        err = cfg.validate()
+        if err:
+            self.gw_note.set_text(f"⚠  {err}")
+            return
+        urls = cfg.urls()
+        parts = [f"{k.upper()}: {v}" for k, v in urls.items()]
+        note = " · ".join(parts)
+        if cfg.scope == "lan":
+            note += ("\nOther devices can use your machine's LAN address as "
+                     "the proxy host.")
+        elif cfg.scope == "anywhere":
+            note += ("\n⚠ Anyone who can reach this port can use your "
+                     "connection. Only do this on a trusted network.")
+        self.gw_note.set_text(note)
+
+    def _apply_gateway(self, _btn=None):
+        cfg = self._gateway_from_inputs()
+        ok, msg = self.ctrl.set_gateway(cfg)
+        self.gw_status.set_text(("✔ " if ok else "✘ ") + msg)
+        self._update_gateway_note()
 
     def _build_info(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
@@ -361,14 +516,23 @@ class MainWindow(Adw.ApplicationWindow):
     def _mode_changed(self, btn):
         if not btn.get_active():
             return
-        self.ctrl.set_mode(Mode.PROXY if btn is self.mode_group else Mode.TUNNEL)
+        if btn is self.mode_group:
+            mode = Mode.PROXY
+        elif btn is self.mode_tunnel:
+            mode = Mode.TUNNEL
+        else:
+            mode = Mode.GATEWAY
+        self.ctrl.set_mode(mode)
+        self.gateway_box.set_visible(mode == Mode.GATEWAY)
         self._update_mode_hint()
 
     def _update_mode_hint(self):
         if self.ctrl.snap.mode == Mode.PROXY:
             self.mode_hint.set_text("System proxy · no root · browsers included")
-        else:
+        elif self.ctrl.snap.mode == Mode.TUNNEL:
             self.mode_hint.set_text("Full tunnel · every packet · needs admin")
+        else:
+            self.mode_hint.set_text("Gateway · share Tor on a port you pick")
 
     # -- controller callbacks ----------------------------------------------
     def _on_update(self, snap: Snapshot):
@@ -425,7 +589,14 @@ class MainWindow(Adw.ApplicationWindow):
         else:
             self.card_tor.set_value("Inactive", tone="grey")
         self.card_mode.set_value(
-            "System proxy" if s.mode == Mode.PROXY else "Full tunnel")
+            {Mode.PROXY: "System proxy",
+             Mode.TUNNEL: "Full tunnel",
+             Mode.GATEWAY: "Gateway"}.get(s.mode, "—"))
+        if s.mode == Mode.GATEWAY and s.gateway_active and s.gateway_urls:
+            self.card_mode.set_value(
+                ", ".join(str(u.rsplit(":", 1)[-1])
+                          for u in s.gateway_urls.values()) + " (shared)",
+                sub="Gateway")
 
     # -- lifecycle ----------------------------------------------------------
     def _on_close(self, *_):

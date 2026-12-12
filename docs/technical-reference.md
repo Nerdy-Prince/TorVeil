@@ -554,7 +554,44 @@ Better: a proper `torveil.service` with `ExecStopPost=` teardown, `KillMode=mixe
 
 **Minimum viable fail-safe for TorVeil:** a dedicated table + a boot-time `torveil-cleanup.service` (`Before=network-pre.target`) that deletes the tables, **plus** a watchdog, **plus** `ExecStopPost` teardown. That covers crash, SIGKILL, and reboot.
 
+### 3.7 Gateway mode — lifetime binding without root
+
+Gateway mode exposes Tor's SOCKS/HTTP listeners (optionally on the LAN) but
+takes **no** root. Firewall-based cleanup is therefore unavailable, so the
+security property "the open port dies with the app" is enforced with a
+**parent-death watcher** instead:
+
+```python
+# torveil/tor_manager.py — the wrapper Tor is actually exec'd under
+WATCHER = """
+import os, signal, subprocess, sys, threading, time
+ppid = int(os.environ['TORVEIL_PARENT_PID'])
+child = subprocess.Popen(sys.argv[1:])
+# forward stop signals, then poll /proc/<app-pid>
+"""
+```
+
+Why a watcher and *not* `prctl(PR_SET_PDEATHSIG)`:
+
+- `PR_SET_PDEATHSIG` binds to the **creating thread**, not the process.
+  Tor is launched from a worker thread, so setting the flag in a `preexec_fn`
+  made the kernel signal Tor the instant the worker thread's tid vanished.
+- In **tunnel** mode Tor is started through `systemd-run --user --scope`, so
+  the direct parent is `systemd-run`, not the app — the flag never fired there.
+
+The watcher runs *inside* the child, spawns the real Tor, forwards
+SIGTERM/INT/HUP, and polls `os.path.exists('/proc/<app-pid>')` once a second.
+When the app is gone (clean exit, crash, or SIGKILL) it terminates Tor, which
+closes every listener. Verified:
+
+```
+$ kill -9 <app-pid>; sleep 2; kill -0 <tor-pid>  →  PLAIN_DIED / SCOPE_DIED
+```
+
+This is what makes LAN-exposed gateway ports safe to offer without root.
+
 ---
+
 
 ## 4. Well-known existing tools — how they do it, and their pitfalls
 

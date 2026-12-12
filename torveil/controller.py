@@ -29,6 +29,7 @@ class State(str, Enum):
 class Mode(str, Enum):
     PROXY = "proxy"        # system proxy (no root)
     TUNNEL = "tunnel"      # full transparent tunnel (needs root)
+    GATEWAY = "gateway"    # share Tor on a port you pick (no root)
 
 
 @dataclass
@@ -43,6 +44,8 @@ class Snapshot:
     detail: str = ""
     proxy_active: bool = False
     tunnel_active: bool = False
+    gateway_active: bool = False
+    gateway_urls: dict = field(default_factory=dict)
     circuits: int = 0
     last_check: float = 0.0
 
@@ -53,6 +56,8 @@ class Controller:
         self.tor = TorManager()
         self.proxy = ProxyManager()
         self.tunnel = None  # lazily imported (may need root)
+        from .gateway import GatewayConfig
+        self.gateway = GatewayConfig.load()
         self.snap = Snapshot()
         self._on_update = on_update
         self._on_log = on_log
@@ -80,6 +85,21 @@ class Controller:
     def set_mode(self, mode: Mode):
         self.snap.mode = mode
         self._push()
+
+    def set_gateway(self, cfg) -> tuple[bool, str]:
+        """Store gateway settings; returns (accepted, message)."""
+        if self.snap.state in (State.CONNECTED, State.STARTING):
+            return False, "disconnect before changing gateway ports"
+        err = cfg.validate()
+        if err:
+            return False, err
+        busy = cfg.availability()
+        if busy:
+            return False, "already in use: " + ", ".join(busy)
+        self.gateway = cfg
+        cfg.save()
+        self._push()
+        return True, "gateway settings saved"
 
     # -- public commands (called from UI) -----------------------------------
     def connect(self):
@@ -120,6 +140,23 @@ class Controller:
             self._log("Starting Tor daemon (userspace)…")
 
             transparent = self.snap.mode == Mode.TUNNEL
+            gateway_mode = self.snap.mode == Mode.GATEWAY
+            if gateway_mode:
+                err = self.gateway.validate()
+                if err:
+                    self.snap.state = State.ERROR
+                    self.snap.summary = f"Gateway: {err}"
+                    self._log(self.snap.summary)
+                    self._push()
+                    return
+                busy = self.gateway.availability()
+                if busy:
+                    self.snap.state = State.ERROR
+                    self.snap.summary = "Gateway ports in use: " + ", ".join(busy)
+                    self._log(self.snap.summary)
+                    self._push()
+                    return
+
             reuse = self.tor.is_running()
             if reuse:
                 # A daemon we launched earlier is still alive (e.g. the UI was
@@ -129,7 +166,8 @@ class Controller:
                 ok, msg = True, "Tor is already running."
             else:
                 ok, msg = self.tor.start(transparent=transparent,
-                                         use_scope=transparent)
+                                         use_scope=transparent,
+                                         gateway=self.gateway if gateway_mode else None)
             self._log(msg)
             if not ok:
                 self.snap.state = State.ERROR
@@ -177,6 +215,16 @@ class Controller:
                 self._flush_dns_cache()
                 # Fail-safe: revert the firewall if Tor ever dies.
                 self.tunnel.watch(self.tor, on_lost=self._on_tunnel_lost)
+            elif gateway_mode:
+                # Gateway: Tor itself listens on the chosen ports; we only
+                # record what to tell the user (and verify below).
+                self.snap.gateway_active = True
+                self.snap.gateway_urls = self.gateway.urls()
+                for label, url in self.snap.gateway_urls.items():
+                    self._log(f"Gateway {label.upper()} listening on {url}")
+                if self.gateway.scope != "local":
+                    self._log("Access is allowed from "
+                              f"{self.gateway.scope} hosts only.")
             else:
                 self._log("Applying system proxy (no root needed)…")
                 ok, msg = self.proxy.apply()
@@ -203,9 +251,18 @@ class Controller:
 
     def _verify_and_finish(self):
         tunnel = self.snap.mode == Mode.TUNNEL and self.snap.tunnel_active
+        gateway = self.snap.mode == Mode.GATEWAY and self.snap.gateway_active
         self._log("Verifying that traffic exits through Tor…")
-        v = (verify.check_tunnel() if tunnel
-             else verify.check(config.SOCKS_PORT, config.HTTP_PORT))
+        if gateway:
+            v = verify.check_port(self.gateway.socks_port
+                                  if self.gateway.open_socks
+                                  else self.gateway.http_port,
+                                  self.gateway.bind_address(),
+                                  socks=self.gateway.open_socks)
+        elif tunnel:
+            v = verify.check_tunnel()
+        else:
+            v = verify.check(config.SOCKS_PORT, config.HTTP_PORT)
         self.snap.exit_ip = v.ip
         self.snap.direct_ip = v.direct_ip
         self.snap.is_tor = v.is_tor
@@ -213,9 +270,17 @@ class Controller:
         self.snap.last_check = time.time()
         if v.ok:
             self.snap.state = State.CONNECTED
-            self.snap.summary = ("Protected — whole system routed through Tor"
-                                 if tunnel else
-                                 "Protected — routed through Tor")
+            if gateway:
+                ports = ", ".join(str(p) for p in
+                                  ([self.gateway.socks_port]
+                                   if self.gateway.open_socks else [])
+                                  + ([self.gateway.http_port]
+                                     if self.gateway.open_http else []))
+                self.snap.summary = f"Gateway shared on port {ports}"
+            else:
+                self.snap.summary = ("Protected — whole system routed through Tor"
+                                     if tunnel else
+                                     "Protected — routed through Tor")
             self._log(f"Verified: exit {v.ip} is a Tor node.")
         elif v.via_proxy:
             self.snap.state = State.CONNECTED
@@ -270,6 +335,8 @@ class Controller:
             self.snap.is_tor = False
             self.snap.proxy_active = False
             self.snap.tunnel_active = False
+            self.snap.gateway_active = False
+            self.snap.gateway_urls = {}
             self._push()
         finally:
             with self._lock:
