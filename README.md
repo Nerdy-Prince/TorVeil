@@ -36,12 +36,28 @@ service is installed or modified.
 
 - 🔒 **One-click connect** — starts a userspace Tor daemon, bootstraps, and applies routing.
 - 🧩 **Three modes** — system-wide proxy (safe, no root), full transparent tunnel (root), or a LAN-shareable Tor gateway on custom ports.
+- 🌍 **Pick your exit country** — restrict Tor's exit relays to a country you choose (needs a GeoIP database; a Tor Browser install is enough). TorVeil confirms the real exit country via Tor itself.
 - 🌍 **Live verification** — shows your **exit IP** vs your **real IP** and confirms the exit is a Tor node.
 - 🔄 **New identity** — rotate to a fresh Tor circuit in one click.
 - 📜 **Live activity log** — stream Tor's bootstrap and notices right in the app.
 - 🎨 **Clean libadwaita UI** — status orb, metric cards, dark/light aware, brand footer.
 - 🛟 **Crash-proof tunnel** — a detached root supervisor removes the firewall the instant Tor *or the app* stops (revert, crash, `SIGKILL`, logout), and re-asserts it if another tool deletes the table mid-session. A boot-time unit clears any leftover table.
 - 🧰 **Zero hard dependencies** — pure GTK4 + stdlib (uses `curl` for checks, `nft`/`iptables` for the tunnel).
+
+---
+
+## Picking an exit country
+
+Use the **EXIT COUNTRY** dropdown, press **Apply**, then **Connect**. TorVeil
+writes `ExitNodes {CC}` + `StrictNodes 1` and points Tor at a local GeoIP file
+so it can translate the code into relays; after connecting it asks **Tor's own
+GeoIP** (`GETINFO ip-to-country`) about the exit you actually got, so the card
+shows the truth rather than a geolocation guess.
+
+A GeoIP database is required. It is found automatically from: the
+`tor-geoipdb` package (`/usr/share/tor/geoip`), or an installed **Tor Browser**
+bundle. If none is present, the dropdown says so instead of silently ignoring
+your choice.
 
 ---
 

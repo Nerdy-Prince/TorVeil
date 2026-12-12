@@ -124,3 +124,44 @@ class TorControl:
             return True
         except OSError:
             return False
+
+    def circuit_country(self, ip: str) -> str:
+        """Country code for *ip* using Tor's own GeoIP (GETINFO ip-to-country).
+
+        This is exactly the database Tor itself uses to honour ``ExitNodes``,
+        so it is authoritative and needs no network round-trip.
+        """
+        ip = (ip or "").strip()
+        if not ip:
+            return ""
+        try:
+            s, f = self._connect()
+        except OSError:
+            return ""
+        try:
+            self.authenticate(f)
+            status, lines = self._cmd(f, f"GETINFO ip-to-country/{ip}")
+            if status == "250" and lines:
+                val = lines[0].split("=", 1)[-1].strip()
+                return val.upper() if val and val != "??" else ""
+        except (TorControlError, OSError):
+            pass
+        finally:
+            try:
+                f.close()
+                s.close()
+            except OSError:
+                pass
+        return ""
+
+    def exit_ip(self) -> str:
+        """IP of the most recent circuit's exit relay, if known."""
+        for line in self.circuit_status():
+            if line.startswith("1 BUILT"):
+                # ... $FINGERPRINT~name=... ,$FP~exitname,...
+                parts = line.split("~")
+                if len(parts) >= 2:
+                    last = parts[-2]  # the exit is the last hop before PURPOSE
+                    fp = last.rsplit("$", 1)[-1].split()[0]
+                    return fp
+        return ""

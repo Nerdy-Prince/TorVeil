@@ -244,6 +244,9 @@ class MainWindow(Adw.ApplicationWindow):
         row.append(self.mode_gateway)
         box.append(row)
 
+        # Exit-country selector, always visible.
+        box.append(self._build_country_box())
+
         # Gateway settings, only visible in that mode.
         self.gateway_box = self._build_gateway_box()
         self.gateway_box.set_visible(False)
@@ -365,6 +368,88 @@ class MainWindow(Adw.ApplicationWindow):
         ok, msg = self.ctrl.set_gateway(cfg)
         self.gw_status.set_text(("✔ " if ok else "✘ ") + msg)
         self._update_gateway_note()
+
+    def _build_country_box(self) -> Gtk.Widget:
+        """Pick the Tor exit country ("Anywhere" disables the restriction)."""
+        from . import geoip
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card.add_css_class("tv-card")
+        card.set_halign(Gtk.Align.FILL)
+
+        title = Gtk.Label(label="EXIT COUNTRY")
+        title.add_css_class("tv-card-title")
+        title.set_xalign(0)
+        card.append(title)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.country_drop = Gtk.DropDown.new_from_strings(
+            [label for _code, label in geoip.COUNTRIES])
+        # Preselect the saved country, if any and if it is in our list.
+        codes = [c for c, _ in geoip.COUNTRIES]
+        cur = self.ctrl.exit_country
+        if cur in codes:
+            self.country_drop.set_selected(codes.index(cur))
+        elif cur:
+            # A code outside our shortlist: append it.
+            self.country_drop = Gtk.DropDown.new_from_strings(
+                [label for _c, label in geoip.COUNTRIES] + [cur])
+            self.country_drop.set_selected(len(codes))
+        row.append(self.country_drop)
+
+        apply_btn = Gtk.Button(label="Apply")
+        apply_btn.add_css_class("flat")
+        apply_btn.connect("clicked", self._apply_country)
+        row.append(apply_btn)
+        card.append(row)
+
+        self.country_note = Gtk.Label()
+        self.country_note.add_css_class("tv-subtle")
+        self.country_note.set_xalign(0)
+        self.country_note.set_wrap(True)
+        card.append(self.country_note)
+        self._update_country_note()
+        return card
+
+    def _selected_country(self) -> str:
+        from . import geoip
+        codes = [c for c, _ in geoip.COUNTRIES]
+        idx = self.country_drop.get_selected() if hasattr(
+            self.country_drop, "get_selected") else 0
+        if idx < len(codes):
+            return codes[idx]
+        item = self.country_drop.get_selected_item()
+        return geoip.normalize(item.get_string()) if item else ""
+
+    def _update_country_note(self):
+        from . import geoip
+        code = self._selected_country()
+        if self.ctrl.snap.state == State.CONNECTED:
+            self.country_note.set_text(
+                "Disconnect first to change the exit country.")
+            return
+        if code and not geoip.find_geoip():
+            self.country_note.set_text(
+                "⚠ No GeoIP database found — install `tor-geoipdb` or keep a "
+                "Tor Browser bundle installed to pin a country.")
+            return
+        if code:
+            self.country_note.set_text(
+                f"Exit relays restricted to {geoip.country_name(code)}. "
+                "Onion services are unaffected.")
+        else:
+            self.country_note.set_text(
+                "Anywhere — Tor chooses the exit. Pick a country for a "
+                "specific exit region.")
+
+    def _apply_country(self, _btn=None):
+        if self.ctrl.snap.state in (State.CONNECTED, State.STARTING):
+            self.country_note.set_text(
+                "Disconnect first to change the exit country.")
+            return
+        ok, msg = self.ctrl.set_country(self._selected_country())
+        self.country_note.set_text(("✔ " if ok else "✘ ") + msg)
+        self._update_country_note()
 
     def _build_info(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
@@ -580,6 +665,9 @@ class MainWindow(Adw.ApplicationWindow):
             else s.summary)
 
         self.card_exit.set_value(s.exit_ip or "—",
+                                 sub=(f"🌍 exit in {s.exit_country}"
+                                      if getattr(s, "exit_country", "")
+                                      else None),
                                  tone="green" if s.is_tor else None)
         self.card_direct.set_value(s.direct_ip or "—")
         if s.state == State.CONNECTED:

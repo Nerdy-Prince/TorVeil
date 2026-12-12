@@ -89,11 +89,14 @@ table inet {TABLE} {{
         #    the RFC1918 and the loopback exemptions, otherwise the local
         #    router (or systemd-resolved's stub) answers directly and every
         #    hostname lookup leaks outside Tor.
-        meta l4proto udp udp dport 53 redirect to :{dns_port}
+        #    IPv4 only: Tor's DNSPort is bound to 127.0.0.1 and cannot answer
+        #    an IPv6 packet, so redirecting IPv6 here would silently black-
+        #    hole every AAAA lookup.  IPv6 is dropped by block_ipv6 instead.
+        meta nfproto ipv4 meta l4proto udp udp dport 53 redirect to :{dns_port}
 
         # 3. .onion / automapped virtual addresses -> Tor (must precede the
         #    RFC1918 exemption, since the virtual net lives inside 10/8)
-        meta l4proto tcp ip daddr {virtual_net} redirect to :{trans_port}
+        meta nfproto ipv4 meta l4proto tcp ip daddr {virtual_net} redirect to :{trans_port}
 
         # 4. never touch loopback
         oif "lo" return
@@ -104,8 +107,8 @@ table inet {TABLE} {{
         ip daddr {{ {LAN_NETS} }} return
 
         # 6. everything else TCP -> Tor TransPort (TCP/53 included: Tor
-        #    performs the DNS lookup at the exit node)
-        meta l4proto tcp redirect to :{trans_port}
+        #    performs the DNS lookup at the exit node).  IPv4 only — see above.
+        meta nfproto ipv4 meta l4proto tcp redirect to :{trans_port}
     }}
 
     chain block_ipv6 {{

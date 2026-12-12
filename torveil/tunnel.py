@@ -256,7 +256,8 @@ class TunnelManager:
             args += ["--cgroup", cg]
         if self.kill_switch:
             args += ["--kill-switch"]
-        granted, msg = polkit.request_admin(args, timeout=300)
+        granted, msg = polkit.request_admin(args, timeout=300,
+                                            action_id=polkit.ACTION_ID)
         if not granted:
             return False, msg
         self._write_state()

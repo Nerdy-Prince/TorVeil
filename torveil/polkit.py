@@ -145,6 +145,10 @@ def ensure_agent(timeout: float = 5.0) -> tuple[bool, str]:
     return True, f"started {Path(binary).name} (still initialising)"
 
 
+# The branded action installed by install.sh (see assets/*.policy).
+ACTION_ID = "io.github.NerdyPrince.TorVeil.admin"
+
+
 def request_admin(helper_argv: list[str], timeout: float = 300,
                   action_id: str | None = None) -> tuple[bool, str]:
     """Run *helper_argv* as root via ``pkexec``, with an agent guaranteed.
@@ -194,4 +198,4 @@ def prime(timeout: float = 180) -> tuple[bool, str]:
             "from torveil.admincheck import main; "
             "sys.exit(main(sys.argv[1:]))" % str(config.PROJECT_ROOT))
     return request_admin([_sys.executable, "-c", code], timeout=timeout,
-                         action_id="io.github.NerdyPrince.TorVeil.admin")
+                         action_id=ACTION_ID)

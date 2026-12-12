@@ -48,6 +48,7 @@ class Snapshot:
     gateway_urls: dict = field(default_factory=dict)
     circuits: int = 0
     last_check: float = 0.0
+    exit_country: str = ""
 
 
 class Controller:
@@ -63,6 +64,14 @@ class Controller:
         self._on_log = on_log
         self._lock = threading.Lock()
         self._busy = False
+
+        # Load the persisted exit-country choice.
+        self.exit_country = ""
+        try:
+            self.exit_country = (config.CONFIG_DIR / "exit_country").read_text().strip().upper()
+        except OSError:
+            self.exit_country = ""
+        self.tor.exit_country = self.exit_country
 
         self.tor.add_log_listener(self._tor_log)
 
@@ -86,6 +95,24 @@ class Controller:
         self.snap.mode = mode
         self._push()
 
+    def set_country(self, code: str) -> tuple[bool, str]:
+        """Choose the exit country ("" = anywhere).  Persisted across runs."""
+        from . import geoip
+        code = geoip.normalize(code)
+        if code and not geoip.find_geoip():
+            return False, ("Exit-country selection needs a GeoIP database "
+                           "(install tor-geoipdb or keep Tor Browser installed)")
+        self.exit_country = code
+        self.tor.exit_country = code
+        try:
+            from . import config
+            (config.CONFIG_DIR / "exit_country").write_text(code)
+        except OSError:
+            pass
+        self._push()
+        return True, (f"Exit country set to {geoip.country_name(code)}"
+                      if code else "Exit country cleared (anywhere)")
+
     def set_gateway(self, cfg) -> tuple[bool, str]:
         """Store gateway settings; returns (accepted, message)."""
         if self.snap.state in (State.CONNECTED, State.STARTING):
@@ -93,7 +120,8 @@ class Controller:
         err = cfg.validate()
         if err:
             return False, err
-        busy = cfg.availability()
+        owned = self.tor.owns_port if self.tor.is_running() else None
+        busy = cfg.availability(owned=owned)
         if busy:
             return False, "already in use: " + ", ".join(busy)
         self.gateway = cfg
@@ -141,6 +169,12 @@ class Controller:
 
             transparent = self.snap.mode == Mode.TUNNEL
             gateway_mode = self.snap.mode == Mode.GATEWAY
+
+            # A leftover Tor from a previous session (app closed without
+            # Disconnect) may already hold our gateway ports.  That is *our*
+            # daemon, so it must not be reported as "port in use".
+            reuse = self.tor.is_running()
+
             if gateway_mode:
                 err = self.gateway.validate()
                 if err:
@@ -149,7 +183,8 @@ class Controller:
                     self._log(self.snap.summary)
                     self._push()
                     return
-                busy = self.gateway.availability()
+                owned = (self.tor.owns_port if reuse else None)
+                busy = self.gateway.availability(owned=owned)
                 if busy:
                     self.snap.state = State.ERROR
                     self.snap.summary = "Gateway ports in use: " + ", ".join(busy)
@@ -157,17 +192,31 @@ class Controller:
                     self._push()
                     return
 
-            reuse = self.tor.is_running()
             if reuse:
-                # A daemon we launched earlier is still alive (e.g. the UI was
-                # closed without a clean shutdown).  Adopt it instead of
-                # silently doing nothing because the ports are taken.
-                self._log("Adopting the Tor daemon that is already running.")
-                ok, msg = True, "Tor is already running."
+                # The daemon we launched earlier is still alive.  If its config
+                # differs from what we now want (e.g. the user changed the
+                # gateway ports, or switched between proxy and gateway), the
+                # old listeners are wrong — restart it cleanly instead.
+                if not self.tor.running_config_matches(
+                        transparent=transparent,
+                        gateway=self.gateway if gateway_mode else None,
+                        exit_country=self.exit_country):
+                    self._log("Restarting Tor to apply the new settings…")
+                    self.tor.stop()
+                    ok, msg = self.tor.start(
+                        transparent=transparent, use_scope=transparent,
+                        gateway=self.gateway if gateway_mode else None,
+                        exit_country=self.exit_country)
+                    self._log(msg)
+                    reuse = False
+                else:
+                    self._log("Adopting the Tor daemon that is already running.")
+                    ok, msg = True, "Tor is already running."
             else:
                 ok, msg = self.tor.start(transparent=transparent,
                                          use_scope=transparent,
-                                         gateway=self.gateway if gateway_mode else None)
+                                         gateway=self.gateway if gateway_mode else None,
+                                         exit_country=self.exit_country)
             self._log(msg)
             if not ok:
                 self.snap.state = State.ERROR
@@ -267,6 +316,21 @@ class Controller:
         self.snap.direct_ip = v.direct_ip
         self.snap.is_tor = v.is_tor
         self.snap.detail = v.detail
+
+        # When an exit country is pinned, confirm we really landed there.
+        # Ask Tor itself (ip-to-country) about the exit IP we observed — the
+        # same database Tor uses to honour ExitNodes, so it is authoritative
+        # and avoids external geolocation services.
+        self.snap.exit_country = ""
+        if self.exit_country and self.snap.mode != Mode.GATEWAY and v.ip:
+            try:
+                got = self.tor.control().circuit_country(v.ip)
+            except Exception:
+                got = ""
+            self.snap.exit_country = got
+            if got and got != self.exit_country:
+                self._log(f"Note: this circuit exits in {got}, not "
+                          f"{self.exit_country} yet — rotate for a fresh one.")
         self.snap.last_check = time.time()
         if v.ok:
             self.snap.state = State.CONNECTED
@@ -373,6 +437,21 @@ class Controller:
         self.snap.direct_ip = v.direct_ip
         self.snap.is_tor = v.is_tor
         self.snap.detail = v.detail
+
+        # When an exit country is pinned, confirm we really landed there.
+        # Ask Tor itself (ip-to-country) about the exit IP we observed — the
+        # same database Tor uses to honour ExitNodes, so it is authoritative
+        # and avoids external geolocation services.
+        self.snap.exit_country = ""
+        if self.exit_country and self.snap.mode != Mode.GATEWAY and v.ip:
+            try:
+                got = self.tor.control().circuit_country(v.ip)
+            except Exception:
+                got = ""
+            self.snap.exit_country = got
+            if got and got != self.exit_country:
+                self._log(f"Note: this circuit exits in {got}, not "
+                          f"{self.exit_country} yet — rotate for a fresh one.")
         self.snap.last_check = time.time()
         self._push()
 

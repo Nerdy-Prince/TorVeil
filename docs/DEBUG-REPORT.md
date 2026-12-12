@@ -1,6 +1,6 @@
 # TorVeil — Full Debug Report (tunnel "closes by itself")
 
-**Date:** 2026-12-12 · **Version:** 1.0.3
+**Date:** 2026-12-12 · **Version:** 1.0.4
 **Reported symptom:** "The tunnel closes by itself after a while, for no
 apparent reason. Debug the whole project, start to finish."
 
@@ -152,3 +152,47 @@ a plausible second cause of an intermittent drop. TorVeil is now defensive:
 
 All tests were run with cleanup afterwards: no table, no supervisor, no Tor,
 proxy off, direct internet restored.
+
+---
+
+## 7. v1.0.4 — second pass (Gateway port bug, tunnel hardening, exit country)
+
+Reported after the first pass:
+
+1. *"Close and reopen the app and it still says the port is in use."* **Real
+   bug, reproduced and fixed.** If the app was closed while Gateway was active,
+   the leftover Tor kept holding the ports, and `GatewayConfig.availability()`
+   reported *our own* listener as a conflict. Now TorVeil asks `ss` who owns the
+   port; if it is our own Tor it is **reclaimed**, and if the running Tor's
+   config no longer matches what we want (ports/scope/country changed) it is
+   **restarted** cleanly. Verified end to end: `RESTART-WITH-GATEWAY OK ✔`.
+2. *"The gateway port feature is buggy."* Added a full port-change test:
+   connect on 9152/9153, switch to 9162/9163, reconnect — old ports close, new
+   ones serve real Tor, all ports close on disconnect.
+   `GATEWAY PORT-CHANGE OK ✔`.
+3. *"I think the full tunnel is buggy too."* Found a genuine fault: the
+   `redirect` rules also matched **IPv6**, but Tor's TransPort/DNSPort only
+   listen on IPv4 — so IPv6 lookups were redirected into a dead socket. Every
+   redirect is now guarded with `meta nfproto ipv4`; IPv6 is still dropped (no
+   leak). Re-validated with `nft -c` (rc=0).
+4. **Fewer password prompts:** the polkit action now uses `auth_admin_keep`, and
+   the tunnel apply goes through the branded action, so a second connect within
+   the timeout does not re-prompt.
+5. **New feature — choose the exit country.** `ExitNodes {CC}` + `StrictNodes 1`
+   with a local GeoIP file, applied from a dropdown. Verified live: US -> exit
+   `204.8.96.141` (country `US`), DE -> `109.71.252.97` (`DE`), JP ->
+   `172.234.92.148` (`JP`). The confirmation uses **Tor's own GeoIP**, not an
+   external service.
+
+### Test matrix (v1.0.4)
+
+| Test | Result |
+|---|---|
+| Proxy round-trip | **PASSED** |
+| Gateway (custom 9152/9153) | **PASSED** — SOCKS/HTTP/LAN all `IsTor` |
+| Gateway restart with leftover Tor | **PASSED** — port reclaimed, no false "in use" |
+| Gateway port change (9152→9162) | **PASSED** — old closed, new serve Tor |
+| Port reuse after TIME_WAIT | **PASSED** |
+| Exit country US / DE / JP | **PASSED** — confirmed via Tor GeoIP |
+| Tunnel ruleset syntax | **PASSED** — `nft -c` rc=0 |
+| GUI widgets (country + gateway) | **PASSED** — headless GTK smoke test |

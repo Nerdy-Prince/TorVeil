@@ -109,12 +109,24 @@ class GatewayConfig:
             ports.append(self.http_port)
         return ports
 
-    def availability(self) -> list[str]:
-        """Which requested ports are already taken."""
+    def availability(self, owned=None) -> list[str]:
+        """Which requested ports are already taken.
+
+        *owned* is an optional ``callable(port) -> bool`` that reports whether a
+        listening port actually belongs to *our own* Tor daemon (e.g. one left
+        over from a previous run that was not cleanly disconnected).  Such a
+        port is reclaimable, not a conflict, so it is not reported as busy.
+        """
         busy = []
         for label, port in (("SOCKS", self.socks_port),
                             ("HTTP", self.http_port)):
             if not self._port_free(port):
+                if owned is not None:
+                    try:
+                        if owned(port):
+                            continue
+                    except Exception:
+                        pass
                 busy.append(f"{label} port {port}")
         return busy
 

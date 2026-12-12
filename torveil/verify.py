@@ -108,6 +108,20 @@ def _parse_trace(text: str) -> str:
     return ""
 
 
+IP_COUNTRY_API = "http://ip-api.com/json"
+
+
+def exit_country(port: int = 9050, timeout: float = 25) -> str:
+    """Ask a geolocation API (through the given SOCKS port) for the exit
+    country code.  Returns "" on failure.  Used to confirm a pinned exit."""
+    try:
+        data = curl_json(IP_COUNTRY_API, socks=f"127.0.0.1:{port}",
+                         timeout=timeout)
+        return str(data.get("countryCode", "")).upper()
+    except Exception:
+        return ""
+
+
 def direct_ip() -> str:
     for url, parser in ((IP_ECHO_TRACE, _parse_trace),
                         (IP_ECHO_PLAIN, lambda t: t.strip())):

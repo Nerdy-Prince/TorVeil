@@ -47,6 +47,7 @@ class TorManager:
         self.tor_pid: Optional[int] = None
         self.tor_cgroup: str = ""
         self.used_scope: bool = False
+        self.exit_country: str = ""
 
     # -- binary discovery ---------------------------------------------------
     def tor_binary(self) -> Optional[str]:
@@ -84,11 +85,12 @@ class TorManager:
                     control=config.CONTROL_PORT, trans=config.TRANS_PORT,
                     dns=None, transparent=False,
                     bridges=None, extra_lines=None,
-                    gateway=None) -> Path:
+                    gateway=None, exit_country="") -> Path:
         config.ensure_dirs()
         if dns is None:
             dns = config.free_udp_port()
         self.dns_port = dns
+        self.exit_country = exit_country or ""
         lines = [
             f"# {APP_NAME} generated torrc — do not edit while running.",
             "# Client-only: we never relay for others.",
@@ -102,6 +104,9 @@ class TorManager:
             "CookieAuthentication 1",
             "CookieAuthFileGroupReadable 1",
         ]
+        # Optional exit-country pin (needs a GeoIP database; raises if missing).
+        from . import geoip
+        lines += geoip.torrc_lines(exit_country)
         if transparent:
             lines += [
                 f"TransPort 127.0.0.1:{trans}",
@@ -329,8 +334,68 @@ class TorManager:
             return self._pid_is_our_tor(pid)
         return False
 
+    def pid_listening_on(self, port: int) -> Optional[int]:
+        """Return the pid of a listening TCP socket on *port*, if knowable."""
+        try:
+            out = subprocess.run(["ss", "-Hltnp"], capture_output=True,
+                                 text=True, timeout=6).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        for line in out.splitlines():
+            local = line.split()
+            if len(local) < 4:
+                continue
+            if not local[3].endswith(f":{port}"):
+                continue
+            m = re.search(r"pid=(\d+)", line)
+            if m:
+                return int(m.group(1))
+        return None
+
+    def owns_port(self, port: int) -> bool:
+        """True if *port* is currently held by **our own** Tor daemon.
+
+        Used to tell "another app is using this port" apart from "our previous
+        Tor is still running because the app was closed without Disconnect".
+        The latter is fully reclaimable and must not be reported as a conflict.
+        """
+        pid = self.pid_listening_on(port)
+        if pid is None:
+            return False
+        return self._pid_is_our_tor(pid)
+
+    def running_config_matches(self, *, transparent=False,
+                               gateway=None, exit_country="") -> bool:
+        """True if the *running* Tor was started with the config we now want.
+
+        If the user changed the gateway ports/scope or the exit country, a
+        leftover daemon would keep serving the old settings, so the caller
+        should restart it.
+        """
+        try:
+            text = config.TORRC_PATH.read_text()
+        except OSError:
+            return False
+        if transparent != ("TransPort" in text):
+            return False
+        from . import geoip
+        code = geoip.normalize(exit_country)
+        if code and f"ExitNodes {{{code}}}" not in text:
+            return False
+        if not code and "ExitNodes " in text:
+            return False
+        if gateway is not None and getattr(gateway, "enabled", False):
+            from .gateway import torrc_lines
+            wanted = [ln for ln in torrc_lines(gateway,
+                                               want_transparent=transparent)
+                      if ln.strip()]
+            for line in wanted:
+                if line not in text:
+                    return False
+        return True
+
     def start(self, *, transparent=False, bridges=None, extra_lines=None,
-              use_scope=False, gateway=None) -> tuple[bool, str]:
+              use_scope=False, gateway=None, exit_country="") -> tuple[bool, str]:
         with self._lock:
             if self.is_running():
                 return False, "Tor is already running."
@@ -339,9 +404,13 @@ class TorManager:
                 return False, ("Tor binary not found. Run the installer or place the "
                                "Tor Expert Bundle under vendor/tor.")
             config.ensure_dirs()
-            torrc = self.write_torrc(transparent=transparent, bridges=bridges,
-                                     extra_lines=extra_lines,
-                                     gateway=gateway)
+            try:
+                torrc = self.write_torrc(transparent=transparent, bridges=bridges,
+                                         extra_lines=extra_lines,
+                                         gateway=gateway,
+                                         exit_country=exit_country)
+            except RuntimeError as e:
+                return False, str(e)
             try:
                 config.LOG_PATH.unlink()
             except OSError:
