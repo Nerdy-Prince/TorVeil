@@ -102,6 +102,9 @@ class TorManager:
             f"HTTPTunnelPort {http}",
             f"ControlPort {control}",
             "CookieAuthentication 1",
+            # Specify the cookie path explicitly: CookieAuthFileGroupReadable is
+            # a no-op (and Tor logs a warning) unless CookieAuthFile is given.
+            f"CookieAuthFile {config.CONTROL_COOKIE_FILE}",
             "CookieAuthFileGroupReadable 1",
         ]
         # Optional exit-country pin (needs a GeoIP database; raises if missing).
