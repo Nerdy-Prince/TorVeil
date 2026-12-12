@@ -226,6 +226,11 @@ def apply(*, uid: int, trans: int, dns: int, cgroup: str, virtual_net: str,
     if not nftrules_available():
         print("nft (nftables) is not installed", file=sys.stderr)
         return 2
+    if not cgroup:
+        # Fail closed: without Tor's cgroup the loop-prevention rule would have
+        # to exempt the whole user, i.e. leak everything.  Never do that.
+        print("refusing to apply: Tor's cgroup is unknown", file=sys.stderr)
+        return 4
 
     rules = nftrules.build_rules(
         trans_port=trans, dns_port=dns, cgroup=cgroup,

@@ -45,14 +45,17 @@ def cgroup_level(path: str) -> int:
 
 def exempt_rule(cgroup: str = "", uid: int | None = None,
                 indent: str = "        ") -> str:
-    """Loop-prevention rule: never send Tor's own packets back into Tor."""
-    if cgroup:
-        return (f'{indent}socket cgroupv2 level {cgroup_level(cgroup)} '
-                f'"{cgroup}" return\n')
-    if uid is not None:
-        # Only a sane fallback when Tor runs as a *different* user.
-        return f"{indent}meta skuid {uid} return\n"
-    return ""
+    """Loop-prevention rule: never send Tor's own packets back into Tor.
+
+    The **only** safe form for a same-user daemon is the cgroup match.  A uid
+    match would exempt the whole user (i.e. the entire session) and silently
+    disable the tunnel, so it is deliberately not produced here.  Callers that
+    have no cgroup must fail closed before reaching this point.
+    """
+    if not cgroup:
+        return ""
+    return (f'{indent}socket cgroupv2 level {cgroup_level(cgroup)} '
+            f'"{cgroup}" return\n')
 
 
 def build_rules(*, trans_port: int, dns_port: int, cgroup: str = "",
