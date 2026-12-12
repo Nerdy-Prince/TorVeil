@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9d5cc0"/>
+      <stop offset="1" stop-color="#5b4bb7"/>
+    </linearGradient>
+    <linearGradient id="sh" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e9e2f5"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <!-- shield -->
+  <path d="M128 40 L196 66 V126 C196 168 166 196 128 212 C90 196 60 168 60 126 V66 Z"
+        fill="url(#sh)" opacity="0.96"/>
+  <!-- onion rings -->
+  <circle cx="128" cy="120" r="42" fill="none" stroke="#7d4698" stroke-width="9" opacity="0.85"/>
+  <circle cx="128" cy="120" r="26" fill="none" stroke="#9d5cc0" stroke-width="9" opacity="0.9"/>
+  <circle cx="128" cy="120" r="11" fill="#5b4bb7"/>
+  <path d="M120 70 q8 -14 16 0" fill="none" stroke="#7d4698" stroke-width="7" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,134 @@
+/* ==========================================================================
+   TorVeil — theme (GTK4 / libadwaita)
+   Made with ♥ by Nerdy Prince  ·  github.com/Nerdy-Prince
+   Uses @define-color (GTK CSS), not web custom properties.
+   ========================================================================== */
+
+@define-color tv_violet        #7d4698;
+@define-color tv_violet_2      #9d5cc0;
+@define-color tv_indigo        #5b4bb7;
+@define-color tv_green         #2ec27e;
+@define-color tv_amber         #e5a50a;
+@define-color tv_red           #e01b24;
+
+/* ---- App shell ----------------------------------------------------------- */
+.tv-app { }
+
+.tv-title {
+  font-weight: 800;
+  font-size: 15px;
+  letter-spacing: 0.4px;
+}
+
+.tv-hero-title {
+  font-weight: 900;
+  font-size: 28px;
+}
+
+.tv-subtle {
+  opacity: 0.62;
+  font-size: 13px;
+}
+
+.tv-mono {
+  font-family: "JetBrains Mono", "Fira Code", "Source Code Pro", monospace;
+  font-size: 12.5px;
+}
+
+/* ---- Status orb ---------------------------------------------------------- */
+.tv-orb {
+  min-width: 128px;
+  min-height: 128px;
+  border-radius: 999px;
+  background-image: linear-gradient(150deg, #5b5b6b, #3a3a48);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.30);
+  transition: all 250ms ease;
+}
+.tv-orb.idle     { background-image: linear-gradient(150deg, #5b5b6b, #3a3a48); }
+.tv-orb.starting { background-image: linear-gradient(150deg, #e5a50a, #b57e04);
+                   box-shadow: 0 0 34px rgba(229, 165, 10, 0.45); }
+.tv-orb.on       { background-image: linear-gradient(150deg, #22c55e, #0f9d58);
+                   box-shadow: 0 0 40px rgba(46, 194, 126, 0.55); }
+.tv-orb.error    { background-image: linear-gradient(150deg, #e01b24, #a01b1b);
+                   box-shadow: 0 0 34px rgba(224, 27, 36, 0.45); }
+
+.tv-orb .tv-orb-glyph { font-size: 52px; color: #ffffff; }
+
+.tv-orb-caption {
+  font-weight: 800;
+  font-size: 16px;
+}
+
+/* ---- Cards --------------------------------------------------------------- */
+.tv-card {
+  background-color: @card_bg_color;
+  border: 1px solid alpha(@borders, 0.6);
+  border-radius: 16px;
+  padding: 16px;
+}
+.tv-card-title {
+  font-weight: 700;
+  font-size: 12px;
+  opacity: 0.75;
+  letter-spacing: 0.3px;
+}
+.tv-metric {
+  font-weight: 800;
+  font-size: 19px;
+}
+
+.tv-tone-green { color: @tv_green; }
+.tv-tone-amber { color: @tv_amber; }
+.tv-tone-red   { color: @tv_red; }
+
+.tv-chip {
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.tv-chip.green { background-color: alpha(@tv_green, 0.18); color: @tv_green; }
+.tv-chip.amber { background-color: alpha(@tv_amber, 0.20); color: #9a6f04; }
+.tv-chip.red   { background-color: alpha(@tv_red, 0.18);   color: @tv_red; }
+.tv-chip.grey  { background-color: alpha(@borders, 0.35); }
+
+/* ---- Primary action ------------------------------------------------------ */
+button.tv-big {
+  min-height: 46px;
+  border-radius: 12px;
+  font-weight: 800;
+  font-size: 15px;
+  padding: 0 28px;
+}
+button.tv-connect {
+  background-image: linear-gradient(95deg, @tv_violet, @tv_indigo);
+  color: #ffffff;
+}
+button.tv-danger {
+  background-image: linear-gradient(95deg, #e01b24, #a01b1b);
+  color: #ffffff;
+}
+
+/* ---- Mode selector ------------------------------------------------------- */
+.tv-mode-btn {
+  border-radius: 12px;
+  padding: 9px 16px;
+  font-weight: 700;
+}
+
+/* ---- Log view ------------------------------------------------------------ */
+.tv-log {
+  background-color: @view_bg_color;
+  border-radius: 12px;
+}
+textview.tv-log text, .tv-log text {
+  font-family: "JetBrains Mono", "Fira Code", monospace;
+  font-size: 11.5px;
+}
+
+/* ---- Footer / brand ------------------------------------------------------ */
+.tv-footer {
+  padding: 8px 14px;
+  border-top: 1px solid alpha(@borders, 0.5);
+}
+.tv-brand-name { font-weight: 800; }

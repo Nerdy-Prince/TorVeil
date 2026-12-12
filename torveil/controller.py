@@ -1,0 +1,317 @@
+"""Application controller: orchestrates Tor + proxy + tunnel off the UI thread.
+
+The GUI talks to this object; it never blocks.  Long operations (bootstrap,
+verification, rule application) run in worker threads and push results back
+to the GTK main loop through a callback the window provides.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Callable, Optional
+
+from . import config, verify
+from .proxy_manager import ProxyManager
+from .tor_manager import TorManager
+
+
+class State(str, Enum):
+    STOPPED = "stopped"
+    STARTING = "starting"
+    CONNECTED = "connected"
+    ERROR = "error"
+
+
+class Mode(str, Enum):
+    PROXY = "proxy"        # system proxy (no root)
+    TUNNEL = "tunnel"      # full transparent tunnel (needs root)
+
+
+@dataclass
+class Snapshot:
+    state: State = State.STOPPED
+    mode: Mode = Mode.PROXY
+    progress: int = 0
+    summary: str = "Idle"
+    exit_ip: str = ""
+    direct_ip: str = ""
+    is_tor: bool = False
+    detail: str = ""
+    proxy_active: bool = False
+    tunnel_active: bool = False
+    circuits: int = 0
+    last_check: float = 0.0
+
+
+class Controller:
+    def __init__(self, on_update: Optional[Callable[[Snapshot], None]] = None,
+                 on_log: Optional[Callable[[str], None]] = None):
+        self.tor = TorManager()
+        self.proxy = ProxyManager()
+        self.tunnel = None  # lazily imported (may need root)
+        self.snap = Snapshot()
+        self._on_update = on_update
+        self._on_log = on_log
+        self._lock = threading.Lock()
+        self._busy = False
+
+        self.tor.add_log_listener(self._tor_log)
+
+    # -- helpers ------------------------------------------------------------
+    def _push(self):
+        if self._on_update:
+            self._on_update(self.snap)
+
+    def _log(self, msg: str):
+        if self._on_log:
+            self._on_log(msg)
+
+    def _tor_log(self, line: str):
+        self.snap.progress = self.tor.progress
+        self.snap.summary = self.tor.summary
+        if self._on_log and ("Bootstrapped" in line or "[warn]" in line
+                             or "[err]" in line):
+            self._on_log(line)
+
+    def set_mode(self, mode: Mode):
+        self.snap.mode = mode
+        self._push()
+
+    # -- public commands (called from UI) -----------------------------------
+    def connect(self):
+        with self._lock:
+            if self._busy:
+                return
+            self._busy = True
+        t = threading.Thread(target=self._connect_worker, daemon=True)
+        t.start()
+
+    def disconnect(self):
+        with self._lock:
+            if self._busy:
+                return
+            self._busy = True
+        threading.Thread(target=self._disconnect_worker, daemon=True).start()
+
+    def rotate(self):
+        threading.Thread(target=self._rotate_worker, daemon=True).start()
+
+    def recheck(self):
+        threading.Thread(target=self._check_worker, daemon=True).start()
+
+    # -- workers ------------------------------------------------------------
+    def _connect_worker(self):
+        try:
+            # Never run both mechanisms at once: a proxy pointing at
+            # 127.0.0.1:8118 while the firewall redirects everything would
+            # work by accident, but it hides whether the tunnel is real.
+            if self.proxy.is_active():
+                self.proxy.revert()
+                self.snap.proxy_active = False
+                self._log("Cleared the previous system-proxy settings.")
+
+            self.snap.state = State.STARTING
+            self.snap.summary = "Starting Tor…"
+            self._push()
+            self._log("Starting Tor daemon (userspace)…")
+
+            transparent = self.snap.mode == Mode.TUNNEL
+            reuse = self.tor.is_running()
+            if reuse:
+                # A daemon we launched earlier is still alive (e.g. the UI was
+                # closed without a clean shutdown).  Adopt it instead of
+                # silently doing nothing because the ports are taken.
+                self._log("Adopting the Tor daemon that is already running.")
+                ok, msg = True, "Tor is already running."
+            else:
+                ok, msg = self.tor.start(transparent=transparent,
+                                         use_scope=transparent)
+            self._log(msg)
+            if not ok:
+                self.snap.state = State.ERROR
+                self.snap.summary = msg
+                self._push()
+                return
+
+            # wait for bootstrap
+            bootstrapped = (self.tor.wait_bootstrapped(timeout=45) if not reuse
+                            else (verify.socks_alive(config.SOCKS_HOST, config.SOCKS_PORT)))
+            self.snap.progress = self.tor.progress
+            if not bootstrapped:
+                self.snap.state = State.ERROR
+                self.snap.summary = ("Bootstrap failed or timed out."
+                                     if not reuse else
+                                     "The running Tor is not answering.")
+                self._push()
+                return
+            if not reuse:
+                self._log("Tor bootstrapped 100%.")
+            self.snap.progress = 100
+
+            if transparent:
+                # Full tunnel: apply system-wide firewall rules (needs root).
+                self._log("Applying transparent tunnel rules…")
+                from .tunnel import TunnelManager
+                if reuse and not self.tor.tor_pid:
+                    # Adopted daemon: recover its pid so the cgroup rule can
+                    # match its sockets (otherwise the tunnel would loop).
+                    self.tor.tor_pid = self.tor._read_pid()
+                    self.tor.tor_cgroup = self.tor.cgroup_of(self.tor.tor_pid)
+                    self.tor.dns_port = (self.tor.adopted_dns_port()
+                                         or self.tor.dns_port)
+                self.tunnel = TunnelManager(tor_pid=self.tor.tor_pid,
+                                            dns_port=self.tor.dns_port)
+                ok, msg = self.tunnel.apply()
+                self._log(msg)
+                self.snap.tunnel_active = ok
+                if not ok:
+                    self.snap.state = State.ERROR
+                    self.snap.summary = msg
+                    self._push()
+                    self.tor.stop()
+                    return
+                self._flush_dns_cache()
+                # Fail-safe: revert the firewall if Tor ever dies.
+                self.tunnel.watch(self.tor, on_lost=self._on_tunnel_lost)
+            else:
+                self._log("Applying system proxy (no root needed)…")
+                ok, msg = self.proxy.apply()
+                self._log(msg)
+                self.snap.proxy_active = ok
+                # The browser policy needs root and may show a password
+                # prompt.  Run it alongside verification so Connect never
+                # blocks on it.
+                threading.Thread(target=self._browser_policy_worker,
+                                 daemon=True).start()
+
+            self._verify_and_finish()
+        finally:
+            with self._lock:
+                self._busy = False
+
+    def _browser_policy_worker(self):
+        """Install the Chrome/Firefox proxy policy in the background."""
+        try:
+            ok, msg = self.proxy.apply_browser_policy(timeout=120)
+            self._log(msg)
+        except Exception as e:
+            self._log(f"Browser policy skipped: {e}")
+
+    def _verify_and_finish(self):
+        tunnel = self.snap.mode == Mode.TUNNEL and self.snap.tunnel_active
+        self._log("Verifying that traffic exits through Tor…")
+        v = (verify.check_tunnel() if tunnel
+             else verify.check(config.SOCKS_PORT, config.HTTP_PORT))
+        self.snap.exit_ip = v.ip
+        self.snap.direct_ip = v.direct_ip
+        self.snap.is_tor = v.is_tor
+        self.snap.detail = v.detail
+        self.snap.last_check = time.time()
+        if v.ok:
+            self.snap.state = State.CONNECTED
+            self.snap.summary = ("Protected — whole system routed through Tor"
+                                 if tunnel else
+                                 "Protected — routed through Tor")
+            self._log(f"Verified: exit {v.ip} is a Tor node.")
+        elif v.via_proxy:
+            self.snap.state = State.CONNECTED
+            self.snap.summary = "Connected (Tor unconfirmed)"
+            self._log(v.detail)
+        else:
+            self.snap.state = State.ERROR
+            self.snap.summary = "Connected but verification failed"
+            self._log(v.detail)
+        self._push()
+
+    @staticmethod
+    def _flush_dns_cache():
+        """Drop answers resolved *before* the tunnel existed.
+
+        Without this the first few minutes still use ISP IPs cached by
+        systemd-resolved, which makes the tunnel look broken.
+        """
+        for cmd in (["resolvectl", "flush-caches"],
+                    ["systemd-resolve", "--flush-caches"]):
+            try:
+                p = subprocess.run(cmd, capture_output=True, timeout=10)
+                if p.returncode == 0:
+                    return
+            except (OSError, subprocess.SubprocessError):
+                continue
+
+    def _disconnect_worker(self):
+        try:
+            self._log("Reverting system proxy…")
+            # The policy file needs root; never let a password prompt block the
+            # rest of the disconnect (a stale policy is re-cleaned on launch).
+            self.proxy.revert(browser_policy=False)
+            threading.Thread(target=self._revert_policy_worker,
+                             daemon=True).start()
+            if self.snap.tunnel_active and self.tunnel:
+                # Stop the watchdog first, otherwise stopping Tor makes it
+                # think the daemon died and it reports a scary (untrue)
+                # "Tor exited unexpectedly" during a normal disconnect.
+                try:
+                    self.tunnel.stop_watch()
+                except Exception:
+                    pass
+                self._log("Reverting tunnel rules…")
+                self.tunnel.revert()
+            self._log("Stopping Tor…")
+            self.tor.stop()
+            self.snap.state = State.STOPPED
+            self.snap.summary = "Idle"
+            self.snap.progress = 0
+            self.snap.exit_ip = ""
+            self.snap.is_tor = False
+            self.snap.proxy_active = False
+            self.snap.tunnel_active = False
+            self._push()
+        finally:
+            with self._lock:
+                self._busy = False
+
+    def _revert_policy_worker(self):
+        try:
+            ok, msg = self.proxy.revert_browser_policy_async()
+            if msg:
+                self._log(msg)
+        except Exception:
+            pass
+
+    def _rotate_worker(self):
+        self._log("Requesting a new Tor circuit…")
+        ok = self.tor.rotate_circuit()
+        self._log("New circuit." if ok else "Circuit rotation failed.")
+        if ok:
+            time.sleep(3)
+            v = (verify.check_tunnel()
+                 if self.snap.mode == Mode.TUNNEL and self.snap.tunnel_active
+                 else verify.check(config.SOCKS_PORT, config.HTTP_PORT))
+            self.snap.exit_ip = v.ip
+            self.snap.is_tor = v.is_tor
+            self.snap.detail = v.detail
+            self.snap.last_check = time.time()
+            self._push()
+
+    def _check_worker(self):
+        v = (verify.check_tunnel()
+             if self.snap.mode == Mode.TUNNEL and self.snap.tunnel_active
+             else verify.check(config.SOCKS_PORT, config.HTTP_PORT))
+        self.snap.exit_ip = v.ip
+        self.snap.direct_ip = v.direct_ip
+        self.snap.is_tor = v.is_tor
+        self.snap.detail = v.detail
+        self.snap.last_check = time.time()
+        self._push()
+
+    def _on_tunnel_lost(self):
+        self._log("Tor exited unexpectedly — firewall reverted for safety.")
+        self.snap.tunnel_active = False
+        self.snap.state = State.ERROR
+        self.snap.summary = "Tunnel reverted (Tor stopped)"
+        self._push()

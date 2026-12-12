@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Bundled Tor (fetched by install.sh, never committed)
+vendor/tor/
+vendor/tor-extract/
+
+# Caches, logs, screenshots
+.cache/
+*.log
+scratch/shots/
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Test output (regenerate with scratch/run_tests.sh)
+scratch/*.out

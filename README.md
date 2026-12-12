@@ -1,0 +1,277 @@
+<div align="center">
+
+# 🛡 TorVeil
+
+**Route your whole Linux system through the Tor network.**
+
+*System proxy (no root) · Full transparent tunnel · A clean GTK4 desktop app*
+
+Made with ♥ by **[Nerdy Prince](https://github.com/Nerdy-Prince)** · [@Nerdy_Prince1](https://x.com/Nerdy_Prince1)
+
+</div>
+
+---
+
+## What it is
+
+**TorVeil** is a beautiful Linux desktop app that sends your traffic through the
+**Tor anonymity network**. It ships two routing modes behind one clean UI:
+
+| Mode | Root needed? | What it does |
+|------|:-----------:|--------------|
+| 🧩 **System proxy** | ❌ No | Points your desktop at Tor's SOCKS5 (`9050`) and HTTP tunnel (`8118`) ports **and installs a managed policy for Chrome + Firefox** (they ignore the GNOME proxy on XFCE). Every app that respects a proxy now goes through Tor. |
+| 🌐 **Full tunnel** | ✅ Yes | Rewrites `nftables` to redirect **all** TCP + DNS through Tor at the firewall level — for every app, even ones that ignore proxy settings. Outbound IPv6 is dropped instead of leaked, and a fail-safe watchdog reverts if Tor stops. |
+
+Tor itself runs fully in **userspace** from your home directory — no system
+service is installed or modified.
+
+> **Safety note.** TorVeil is a privacy tool for *your own* machine. It never
+> relays traffic for others (`ClientOnly 1`) and never touches the network of
+> anyone else.
+
+---
+
+## Features
+
+- 🔒 **One-click connect** — starts a userspace Tor daemon, bootstraps, and applies routing.
+- 🧩 **Two modes** — system-wide proxy (safe, no root) or full transparent tunnel (root).
+- 🌍 **Live verification** — shows your **exit IP** vs your **real IP** and confirms the exit is a Tor node.
+- 🔄 **New identity** — rotate to a fresh Tor circuit in one click.
+- 📜 **Live activity log** — stream Tor's bootstrap and notices right in the app.
+- 🎨 **Clean libadwaita UI** — status orb, metric cards, dark/light aware, brand footer.
+- 🛟 **Fail-safe tunnel** — firewall rules auto-revert if Tor stops; system proxy is reverted on exit.
+- 🧰 **Zero hard dependencies** — pure GTK4 + stdlib (uses `curl` for checks, `nft`/`iptables` for the tunnel).
+
+---
+
+## Screenshots
+
+| Connected (system proxy) | About |
+|---|---|
+| _see `docs/screenshots/`_ | _see `docs/screenshots/`_ |
+
+---
+
+## Install
+
+```bash
+git clone https://github.com/Nerdy-Prince/TorVeil.git
+cd TorVeil
+./install.sh
+```
+
+The installer:
+
+1. obtains a **userspace Tor** binary (from your distro's `tor` package via
+   `apt-get download`, or the official **Tor Expert Bundle**) and places it under
+   `vendor/tor/` — **no root required**;
+2. checks for **GTK4 + libadwaita**;
+3. creates a launcher (`~/.local/bin/torveil`) and a desktop menu entry.
+
+Then launch **TorVeil** from your app menu, or:
+
+```bash
+python3 -m torveil        # from the project root
+# or
+~/.local/bin/torveil
+```
+
+### Requirements
+
+- Linux with GTK 4.10+ and libadwaita 1.4+
+  (`sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1`)
+- Python 3.10+
+- For **full tunnel** mode: `nftables` (or `iptables`) + admin rights
+  (`sudo apt install nftables`)
+
+---
+
+## Usage
+
+1. Open TorVeil.
+2. Pick a **routing mode**:
+   - **System proxy** — recommended, no root.
+   - **Full tunnel** — routes *everything*; needs admin rights.
+3. Press **Connect**. Watch the orb turn green and the metrics fill in.
+4. Use **Rotate circuit** (⋮ menu) for a brand-new exit IP at any time.
+5. Press **Disconnect** to revert cleanly.
+
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Your apps] -->|system proxy :8118 / :9050| B(Tor client)
+    A2[Every packet] -->|nftables redirect| B
+    B -->|3-hop circuit| C{Tor network}
+    C --> D[Tor exit node]
+    D --> E((Internet))
+```
+
+### System proxy mode (no root)
+
+Tor listens on `127.0.0.1:9050` (SOCKS5) and `127.0.0.1:8118` (HTTP tunnel).
+TorVeil applies that proxy system-wide via:
+
+- `gsettings org.gnome.system.proxy` — GLib/GNOME/GTK apps.  Note the dotted
+  child schemas (`.http`, `.https`, `.socks`): setting those keys on the parent
+  schema silently does nothing;
+- `xfconf` (`xfce4-session/startup/proxy/*`) — XFCE's own proxy, which is what
+  Xubuntu's session actually uses;
+- **managed browser policy** — Chromium/Chrome and Firefox do **not** read the
+  GNOME proxy on XFCE, so TorVeil writes
+  `/etc/opt/chrome/policies/managed/torveil-proxy.json` and the Firefox
+  `policies.json` (including the snap path `/var/snap/firefox/…/distribution`).
+  This is what actually makes your browser use Tor, and it is removed on
+  Disconnect;
+- `~/.config/environment.d/torveil.conf` — for systemd user services & new sessions;
+- a managed `export` block in `~/.profile` / `~/.bashrc` — for login shells.
+
+Every change is recorded so **Disconnect** (and even a crash) restores exactly
+the previous state — idempotent and reversible.
+
+### Full tunnel mode (root)
+
+To loop-prevent correctly, Tor is launched inside a dedicated **systemd user
+scope** (`torveil-tor.scope`).  We then match *exactly Tor's own sockets* by
+**cgroup v2** — not by uid, which would wrongly exempt all of your traffic.
+
+```nft
+# torveil/nftrules.py — the single source of truth for this table
+table inet torveil {
+  chain nat_output {                       # priority -100 (dstnat)
+    type nat hook output priority -100; policy accept;
+    socket cgroupv2 level 5 "user.slice/…/torveil-tor.scope" return  # Tor → no loop
+    meta l4proto udp udp dport 53 redirect to :5399  # DNS FIRST (else the LAN rule swallows it)
+    meta l4proto tcp ip daddr 10.192.0.0/10 redirect to :9040  # .onion/virtual (before LAN)
+    oif "lo" return
+    ip daddr 127.0.0.0/8 return
+    ip6 daddr ::1 return
+    ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
+               169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 } return  # keep LAN
+    meta l4proto tcp redirect to :9040                # all TCP → TransPort
+  }
+  chain block_ipv6 {                       # Tor's Transport is IPv4-only
+    type filter hook output priority -50; policy accept;
+    meta nfproto != ipv6 return
+    oif "lo" return
+    ip6 daddr { ::1, fe80::/10, ff00::/8 } return
+    socket cgroupv2 level 5 "…torveil-tor.scope" return
+    drop                                   # never silently leak IPv6
+  }
+}
+```
+
+Notable, deliberate details:
+
+- `redirect` is only legal **after** a transport-protocol match, so every
+  redirect carries `meta l4proto …`.
+- Tor's `DNSPort` is **UDP-only**, and it cannot use port `5353` because
+  Avahi/mDNS already owns `0.0.0.0:5353` on a normal desktop — TorVeil picks a
+  verified-free port at startup (`config.free_udp_port`).
+- Tor's own ports are never exempted by *port number* (a trivial leak); the
+  cgroup-v2 match is what protects Tor.
+
+Applied atomically with `nft -f`, and the privileged part is a tiny auditable
+helper (`torveil.tunnelctl`) invoked through `pkexec` — so you get a normal
+graphical admin prompt. A **watchdog** reverts the table the moment Tor exits,
+and a state file lets cleanup run after a crash.
+
+---
+
+## Project layout
+
+```
+torveil/
+├── torveil/
+│   ├── app.py            # GtkApplication entry point
+│   ├── window.py         # main window (UI)
+│   ├── controller.py     # orchestration off the UI thread
+│   ├── tor_manager.py    # userspace Tor process lifecycle
+│   ├── tor_control.py    # ControlPort client (NEWNYM, bootstrap, status)
+│   ├── proxy_manager.py  # system proxy apply/revert (no root)
+│   ├── policyctl.py      # Chrome/Firefox managed proxy policy (root)
+│   ├── nftrules.py       # the nftables ruleset (single source of truth)
+│   ├── tunnel.py         # transparent tunnel policy + watchdog (root)
+│   ├── tunnelctl.py      # tiny privileged nft helper (pkexec)
+│   ├── verify.py         # prove traffic exits through Tor
+│   ├── config.py         # paths, ports, defaults
+│   ├── brand.py          # identity / links (Nerdy Prince)
+│   ├── selftest.py       # headless core self-test
+│   ├── proxytest.py      # proxy mode incl. real browsers
+│   ├── roundtrip.py      # connect → disconnect leaves nothing behind
+│   ├── tunneltest.py     # tunnel mode end-to-end
+│   ├── tunnelroundtrip.py# tunnel connect → disconnect via the Controller
+│   ├── widgets/          # reusable GTK widgets
+│   └── assets/style.css  # theme
+├── vendor/tor/           # userspace Tor (installed, not committed)
+├── docs/
+│   ├── technical-reference.md   # deep dive: torrc, nftables, control proto
+│   └── screenshots/
+├── install.sh
+└── README.md
+```
+
+---
+
+## Verify it really works
+
+Run the built-in, headless self-test — it starts Tor, waits for 100%
+bootstrap, sends traffic through both ports, and asks check.torproject.org
+whether the exit is a Tor node:
+
+```bash
+python3 -m torveil.selftest
+```
+
+A **PASSED** line means your traffic demonstrably exited the Tor network.
+
+There are four deeper proofs, all runnable from the repo root (the last two
+ask for admin rights through `pkexec`):
+
+| Command | What it proves |
+|---|---|
+| `python3 -m torveil.selftest` | Tor starts, both ports work, exit is a Tor node (no root). |
+| `python3 -m torveil.roundtrip` | GUI Connect → Disconnect leaves **no** proxy/firewall/process behind. |
+| `python3 -m torveil.proxytest` | System proxy really carries traffic, including real Chrome and Firefox. |
+| `python3 -m torveil.tunnelroundtrip` | Full tunnel redirects DNS + TCP + raw-IP traffic, then reverts cleanly. |
+
+`bash scratch/run_tests.sh` runs all four in order and cleans up afterwards.
+
+> [!IMPORTANT]
+> The browser policy and the tunnel both need `pkexec`. Expect one password
+> prompt when you first press **Connect** — and one more if you choose
+> **Full tunnel**. If a prompt is dismissed, proxy mode still protects every
+> other app and the activity log says the browser policy was skipped.
+
+For the full technical background (torrc semantics, the canonical nftables
+rulesets, the Tor control protocol, cgroup-v2 loop prevention, and how
+`torghost`/`AnonSurf`/`Nipe` work), see
+[docs/technical-reference.md](docs/technical-reference.md).
+
+---
+
+## Safety & legality
+
+- TorVeil only ever proxies **your own** traffic on **your own** machine.
+- It runs Tor in client-only mode — you are never an exit/relay for others.
+- Full-tunnel mode edits the firewall; it is fully reversible and has a
+  fail-safe, but you should still understand the rules above before enabling it.
+- With the tunnel on, outbound IPv6 is **dropped** (Tor's Transport is
+  IPv4-only).  That is deliberate: silently leaking IPv6 would defeat the
+  whole point.
+- Use it responsibly and in line with the laws that apply to you.
+
+---
+
+## Author
+
+**Nerdy Prince**
+
+- GitHub — https://github.com/Nerdy-Prince
+- Twitter/X — https://x.com/Nerdy_Prince1
+
+## License
+
+MIT — see [LICENSE](LICENSE).
