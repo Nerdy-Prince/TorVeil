@@ -102,12 +102,24 @@ class TunnelManager:
         return cgroup_path_for_pid(self.tor_pid) if self.tor_pid else ""
 
     def rules(self) -> str:
+        """Build the tunnel ruleset — but refuse an unsafe fallback.
+
+        The loop-prevention rule must match *Tor's own sockets* by cgroup.  If
+        Tor is not in its own cgroup we would have to fall back to exempting a
+        whole **uid**, which for a same-user daemon means exempting *all* of
+        the user's traffic — i.e. the tunnel would silently leak everything.
+        So we never emit that; the caller gets an honest error instead.
+        """
+        cg = self.cgroup()
+        if not cg:
+            raise RuntimeError(
+                "Tor is not running inside its own cgroup, so the tunnel cannot "
+                "be applied safely (loop prevention would fail). Try again.")
         return nftrules.build_rules(
             trans_port=self.trans_port,
             dns_port=self.dns_port,
-            cgroup=self.cgroup(),
+            cgroup=cg,
             virtual_net=self.virtual_net,
-            uid=os.getuid(),
             kill_switch=self.kill_switch,
         )
 
@@ -116,6 +128,10 @@ class TunnelManager:
         config.ensure_dirs()
         if self.backend() != "nft":
             return False, "nftables (nft) is required for tunnel mode."
+        if not self.cgroup():
+            # Fail closed: see rules().  Never apply a leaking fallback.
+            return False, ("Tor is not isolated in its own cgroup; refusing to "
+                           "apply the tunnel because it would not protect you.")
         if os.geteuid() != 0:
             return self._elevated_supervise()
         try:
@@ -237,6 +253,9 @@ class TunnelManager:
         """
         import sys
 
+        if not self.cgroup():
+            return False, ("Tor is not isolated in its own cgroup; refusing to "
+                           "apply the tunnel because it would not protect you.")
         if not _have("pkexec"):
             return self._elevated("apply")
         root = str(config.PROJECT_ROOT)
