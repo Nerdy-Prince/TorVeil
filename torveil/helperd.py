@@ -247,7 +247,12 @@ class HelperServer:
 
         env = dict(os.environ)
         env["TORVEIL_APP_PID"] = str(self.watch_pid or 0)
-        log = open(self.state_dir / "sing-box.log", "ab", buffering=0)
+        # Keep stdout/stderr in the same file the config logs to.
+        try:
+            tunmode.log_path().parent.mkdir(parents=True, exist_ok=True)
+            log = open(tunmode.log_path(), "ab", buffering=0)
+        except OSError:
+            log = open(os.devnull, "ab", buffering=0)
         try:
             proc = subprocess.Popen(
                 [binary, "run", "-c", cfg],
