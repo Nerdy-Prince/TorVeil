@@ -20,7 +20,7 @@ Made with ♥ by **[Nerdy Prince](https://github.com/Nerdy-Prince)** · [@Nerdy_
 | Mode | Root needed? | What it does |
 |------|:-----------:|--------------|
 | 🧩 **System proxy** | ❌ No | Points your desktop at Tor's SOCKS5 (`9050`) and HTTP tunnel (`8118`) ports **and installs a managed policy for Chrome + Firefox** (they ignore the GNOME proxy on XFCE). Every app that respects a proxy now goes through Tor. |
-| 🌐 **Full tunnel** | ✅ Yes | Rewrites `nftables` to redirect **all** TCP + DNS through Tor at the firewall level — for every app, even ones that ignore proxy settings. Outbound IPv6 **and non-DNS UDP (QUIC/HTTP3) are dropped, not leaked**, and a **detached root supervisor** reverts the rules if Tor *or the app* ever stops — even on a crash or `SIGKILL`. |
+| 🌐 **Full tunnel** | ✅ Yes | Opens a **real TUN device** with a userspace TCP/IP stack (the same engine **Arman VPN** uses) and captures **every** process by policy routing, resolving names with fake-IP DNS at Tor's exit — so apps that ignore the proxy still go through Tor. Outbound IPv6 and UDP **fail closed**, and the tunnel is tied to the app's lifetime. |
 | 🔌 **Gateway** | ❌ No | Runs Tor on **ports you choose** (SOCKS + optional HTTP) and, if you want, binds them to your LAN so **other machines/devices** can point at this computer as a Tor gateway. Tor dies the instant the app exits, so the ports never outlive it. |
 
 Tor itself runs fully in **userspace** from your home directory — no system
@@ -152,46 +152,81 @@ TorVeil applies that proxy system-wide via:
 Every change is recorded so **Disconnect** (and even a crash) restores exactly
 the previous state — idempotent and reversible.
 
-### Full tunnel mode (root)
+### Full tunnel mode (root) — Arman-style TUN
 
-To loop-prevent correctly, Tor is launched inside a dedicated **systemd user
-scope** (`torveil-tor.scope`).  We then match *exactly Tor's own sockets* by
-**cgroup v2** — not by uid, which would wrongly exempt all of your traffic.
+Full-tunnel mode opens a **real TUN device** with a **userspace TCP/IP stack**
+(the vendored **sing-box** engine — the same SagerNet `sing-tun`/`gvisor` stack
+**Arman VPN** bundles) and captures **every** process by **policy routing**, not
+by nftables.  Names are resolved with **fake-IP DNS**: an app sees a fake
+address (`198.19.x.x`) and the *real* name is resolved at Tor's exit.
+
+```mermaid
+flowchart TB
+  A[Every app / every packet] --> B[TUN device  torveil0]
+  B --> C{sing-box  gvisor netstack}
+  C -->|fake-IP DNS| D[resolve name at the far end]
+  C -->|policy routing  ip rule 8000 -> table 2027| E[TCP to 127.0.0.1:9050]
+  E --> F[userspace Tor]
+  F --> G((Tor network))
+```
+
+Why this is stronger than a redirect ruleset:
+
+- a redirect is a **TCP proxy** — it cannot express fake-IP DNS, cannot carry
+  apps that pin their own resolver, and leaks or needs hand-rolled handling for
+  IPv6 and UDP;
+- policy routing captures **any** process, including ones that never touch the
+  firewall's idea of DNS;
+- TorVeil uses its **own** route table `2027` and rule priority `8000`, so it
+  coexists with Arman's (table `2026`, priority `9100`) — and a `process_name
+  = tor` rule keeps **Tor's own upstream** from being captured by the tunnel
+  (loop prevention).
+
+The engine is driven entirely through the launch-time root helper
+(`torveil.helperd`), so **no second password prompt** appears, and sing-box is
+tied to the app's lifetime.
+
+<details><summary>Firewall fallback (when sing-box is absent)</summary>
+
+Without sing-box, Full tunnel falls back to an nftables redirect with cgroup-v2
+loop prevention:
 
 ```nft
-# torveil/nftrules.py — the single source of truth for this table
-table inet torveil {
-  chain nat_output {                       # priority -100 (dstnat)
-    type nat hook output priority -100; policy accept;
-    socket cgroupv2 level 5 "user.slice/…/torveil-tor.scope" return  # Tor → no loop
-    meta l4proto udp udp dport 53 redirect to :5399  # DNS FIRST (else the LAN rule swallows it)
-    meta l4proto tcp ip daddr 10.192.0.0/10 redirect to :9040  # .onion/virtual (before LAN)
-    oif "lo" return
-    ip daddr 127.0.0.0/8 return
-    ip6 daddr ::1 return
-    ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
-               169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 } return  # keep LAN
-    meta l4proto tcp redirect to :9040                # all TCP → TransPort
-  }
-  chain block_ipv6 {                       # Tor's Transport is IPv4-only
-    type filter hook output priority -50; policy accept;
-    meta nfproto != ipv6 return
-    oif "lo" return
-    ip6 daddr { ::1, fe80::/10, ff00::/8 } return
-    socket cgroupv2 level 5 "…torveil-tor.scope" return
-    drop                                   # never silently leak IPv6
-  }
-  chain block_udp {                        # Tor is TCP-only: fail closed on UDP
-    type filter hook output priority -50; policy accept;
-    meta nfproto != ipv4 return
-    meta l4proto != udp return
-    oif "lo" return
-    ip daddr 127.0.0.0/8 return             # DNS already redirected to loopback
-    ip daddr { 10.0.0.0/8, … } return       # keep LAN (DHCP, mDNS)
-    drop                                   # QUIC/WireGuard/games never leak
-  }
-}
+# torveil/nftrules.py — the fallback table
+ table inet torveil {
+   chain nat_output {                       # priority -100 (dstnat)
+     type nat hook output priority -100; policy accept;
+     socket cgroupv2 level 5 "user.slice/…/torveil-tor.scope" return  # Tor → no loop
+     meta l4proto udp udp dport 53 redirect to :5399  # DNS FIRST
+     meta l4proto tcp ip daddr 10.192.0.0/10 redirect to :9040  # .onion/virtual
+     oif "lo" return
+     ip daddr 127.0.0.0/8 return
+     ip6 daddr ::1 return
+     ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
+                169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 } return  # keep LAN
+     meta l4proto tcp redirect to :9040                # all TCP → TransPort
+   }
+   chain block_ipv6 {                       # Tor's Transport is IPv4-only
+     type filter hook output priority -50; policy accept;
+     meta nfproto != ipv6 return
+     oif "lo" return
+     ip6 daddr { ::1, fe80::/10, ff00::/8 } return
+     socket cgroupv2 level 5 "…torveil-tor.scope" return
+     drop                                   # never silently leak IPv6
+   }
+   chain block_udp {                        # Tor is TCP-only: fail closed on UDP
+     type filter hook output priority -50; policy accept;
+     meta nfproto != ipv4 return
+     meta l4proto != udp return
+     oif "lo" return
+     ip daddr 127.0.0.0/8 return             # DNS already redirected to loopback
+     ip daddr { 10.0.0.0/8, … } return       # keep LAN (DHCP, mDNS)
+     drop                                   # QUIC/WireGuard/games never leak
+   }
+ }
 ```
+
+</details>
 
 Notable, deliberate details:
 
@@ -267,8 +302,9 @@ torveil/
 │   ├── proxy_manager.py  # system proxy apply/revert (no root)
 │   ├── policyctl.py      # Chrome/Firefox managed proxy policy (root)
 │   ├── nftrules.py       # the nftables ruleset (single source of truth)
-│   ├── tunnel.py         # transparent tunnel policy + watchdog (root)
+│   ├── tunnel.py         # transparent tunnel policy + watchdog (fallback)
 │   ├── tunnelctl.py      # tiny privileged nft helper
+│   ├── tunmode.py        # Arman-style TUN backend (sing-box + netstack)
 │   ├── helperd.py        # one-password root helper (UNIX socket, session)
 │   ├── admincheck.py     # named no-op helper for the launch-time prompt
 │   ├── polkit.py         # find/start a polkit agent, request admin rights

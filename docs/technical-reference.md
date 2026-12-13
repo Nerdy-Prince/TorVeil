@@ -726,6 +726,65 @@ Lifecycle of the helper itself:
 Because the helper is a pure optimisation, **if it is not running everything
 still works** — the app just falls back to one-shot ``pkexec`` prompts.
 
+### 3.11 The Arman-style TUN backend — why redirect rules were not enough
+
+A firewall ``redirect`` tunnel is, at heart, a **TCP proxy**.  It cannot express
+fake-IP DNS, it cannot carry the traffic of programs that pin their own
+resolver, and IPv6/UDP either leak or have to be hand-rolled.  The user's
+9Router flow exposed exactly this: it worked through **Arman VPN** but not
+through TorVeil's redirect tunnel.
+
+Reading Arman VPN's source (``github.com/armanlife/arman-vpn-client``,
+``core/go.mod``) shows what it does instead:
+
+* ``core/internal/tunstack/tunstack.go`` builds a **TUN adapter** through
+  ``github.com/sagernet/sing-tun`` with ``AutoRoute: true`` and
+  ``DNSMode: DNSModeHijack``, on top of ``github.com/sagernet/gvisor`` — a
+  **userspace TCP/IP stack**;
+* ``core/internal/tunstack/options_linux.go`` puts the routes in their **own
+  table** (``routeTable = 2026``) reached by **policy rules** (``ruleIndex =
+  9100``) — the exact ``ip rule`` set visible on a live machine:
+
+  ```text
+  9100: from all to 198.18.0.0/30 lookup 2026
+  9101: from all lookup 2026 suppress_prefixlength 0
+  9102: not from all dport 53 lookup main suppress_prefixlength 0
+  9102: from all iif arman-vpn goto 9110
+  9103: not from all iif lo lookup 2026
+  9103: from 0.0.0.0 iif lo lookup 2026
+  ```
+
+* and it resolves names with **fake-IP DNS**: on this machine
+  ``getent ahosts integrate.api.nvidia.com`` returns ``198.18.0.20`` — a fake
+  address; the real name is resolved at the proxy.
+
+Tor is *not* the problem: through Tor's SOCKS5 the providers answer real API
+responses (NVIDIA returned ``200``/``410`` in 0.8–4.4 s, and
+``check.torproject.org`` reported ``IsTor:true``).  The gap was purely the
+mechanism.
+
+TorVeil therefore vendors **sing-box** (SagerNet) and drives it from
+``torveil/tunmode.py``:
+
+* a **TUN inbound** (``torveil0``, ``198.18.0.2/30``) with ``stack: gvisor``,
+  ``auto_route``, ``strict_route``;
+* **fake-IP DNS** (``198.19.0.0/15``) with A/AAAA answered by fakeip and every
+  other query sent to Tor;
+* a single **SOCKS5 outbound** to our userspace Tor (``127.0.0.1:9050``,
+  ``network: tcp``) — so TCP and DNS both leave through Tor, and UDP has no
+  route out (fail-closed);
+* its **own** route table ``2027`` / rule priority ``8000`` so it coexists with
+  Arman's ``2026``/``9100``;
+* a ``process_name: [tor]`` route rule so **Tor's own upstream** is never
+  captured by the tunnel (loop prevention) — the sing-box equivalent of the
+  cgroup rule used by the firewall fallback.
+
+sing-box runs as root through ``torveil.helperd`` (the single launch-time
+authorisation), is supervised, and is killed with the app — the TUN device, its
+routes and the policy rules all vanish together, so the machine cannot be left
+black-holed.  If sing-box is absent, Full tunnel falls back to the nftables
+design in 3.8.
+
 ---
 
 

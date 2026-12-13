@@ -165,6 +165,8 @@ def build_config(socks_port: Optional[int] = None,
             "final": "tor",
             "auto_detect_interface": True,
             "default_domain_resolver": "dns-tor",
+            # Needed for the process_name rule above to match reliably.
+            "find_process": True,
         },
     }
 
