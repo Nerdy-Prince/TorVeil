@@ -196,3 +196,16 @@ Reported after the first pass:
 | Exit country US / DE / JP | **PASSED** — confirmed via Tor GeoIP |
 | Tunnel ruleset syntax | **PASSED** — `nft -c` rc=0 |
 | GUI widgets (country + gateway) | **PASSED** — headless GTK smoke test |
+
+---
+
+## Appendix — v1.0.6/1.0.7 admin-prompt root cause
+
+`pkexec` (polkit 127) does **not** implement `--action`. TorVeil ran
+`pkexec --action <id> <program>`; pkexec treated `--action` as the program to
+run and exited rc 127 (`Cannot run program --action`), which the caller
+mis-reported as "authentication cancelled" — so the password dialog was never
+attempted. Fixed by relying on the `.policy` `exec.path` annotation, adding a
+long-lived root helper (`torveil.helperd`) for one-prompt-per-session, a manual
+"Grant administrator rights" button, and a `block_udp` chain so the full tunnel
+fails closed on non-DNS UDP. See `TorVeil-v106-admin-fix.md`.
