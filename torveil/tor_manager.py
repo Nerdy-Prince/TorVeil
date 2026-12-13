@@ -119,6 +119,31 @@ class TorManager:
                 "AutomapHostsOnResolve 1",
                 "AutomapHostsSuffixes .onion,.exit",
             ]
+        # --- Reliability under bursts (the "intermittent" fix) ----------------
+        # Multi-account LLM routers (librechat-style, 9Router) fan many
+        # connections out at once.  Tor's defaults (MaxClientCircuitsPending 32,
+        # an adaptive circuit-build timeout) build one circuit per destination
+        # and, under a burst on a slow/mobile link, give up early — which the
+        # caller sees as "connection error" for *some* accounts and not others.
+        # These are all safe, well-tested tuning knobs: allow many concurrent
+        # circuit builds, use a generous fixed build timeout instead of the
+        # adaptive one that can prune healthy slow circuits, keep circuits
+        # alive longer, and keep more entry guards so a build rarely has to
+        # wait for a fresh guard.
+        lines += [
+            "MaxClientCircuitsPending 128",
+            "CircuitBuildTimeout 60",
+            "LearnCircuitBuildTimeout 0",
+            "MaxCircuitDirtiness 900",
+            "KeepalivePeriod 60",
+            "NumEntryGuards 10",
+            "ClientUseIPv4 1",
+            "ClientPreferIPv6ORPort 0",
+            # SOCKS isolation is left OFF on purpose: the GUI's SOCKS port is
+            # shared by every app, and per-auth isolating would build a new
+            # circuit per stream (very slow, and the opposite of what a
+            # bursty client needs).  One circuit reused is far more reliable.
+        ]
         if bridges:
             lines.append("UseBridges 1")
             for b in bridges:
