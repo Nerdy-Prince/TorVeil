@@ -31,20 +31,43 @@ _GEOIP_CANDIDATES = (
     Path("/usr/lib/tor-browser/Browser/TorBrowser/Tor/geoip"),
 )
 
+# --- Notorious exit ranges -------------------------------------------------
+#
+# Some Tor exit *operators* are so widely abused that every WAF, Cloudflare,
+# and Google bot-detector has their netblocks pre-flagged — you get the "are
+# you human" / 429 wall on almost every site.  Excluding these gives a much
+# "cleaner" IP for the same anonymity.  These are IP ranges (Tor accepts CIDR
+# in ExcludeExitNodes; it does NOT accept AS numbers).
+#
+#   185.220.100.0/22  AS60729 "Stiftung Erneuerbare Freiheit" (DFRI) — the
+#                     single most-blocked exit operator on the internet; runs
+#                     ~67% of all German exits and names them "tor-exit-*".
+#   171.25.193.0/24   AS198093 — another long-standing, heavily flagged range.
+#   23.129.64.0/24    AS396507 — datacenter exits, frequently blocked.
+#   192.42.116.0/24   AS215125 — the "Tor Project" datacenter exits; good for
+#                     reachability but trivially fingerprinted as Tor.
+#
+# Keeping this list short is deliberate: every range we drop shrinks the exit
+# pool, and a smaller pool means slower, less reliable circuits.
+BAD_EXIT_RANGES: tuple[str, ...] = (
+    "185.220.100.0/22",
+    "171.25.193.0/24",
+    "23.129.64.0/24",
+    "192.42.116.0/24",
+)
+
 # A small, friendly list of countries (ISO 3166-1 alpha-2) with the ones most
 # often wanted first.  Tor accepts any two-letter code, so this list is only a
 # convenience for the dropdown — not a limit.
 COUNTRIES: list[tuple[str, str]] = [
     ("", "🌍  Anywhere (default)"),
+    ("FR", "🇫🇷  France  (most diverse) "),
     ("US", "🇺🇸  United States"),
     ("GB", "🇬🇧  United Kingdom"),
-    ("DE", "🇩🇪  Germany"),
     ("NL", "🇳🇱  Netherlands"),
-    ("FR", "🇫🇷  France"),
-    ("SE", "🇸🇪  Sweden"),
     ("CH", "🇨🇭  Switzerland"),
-    ("CA", "🇨🇦  Canada"),
-    ("AT", "🇦🇹  Austria"),
+    ("DE", "🇩🇪  Germany  (mostly flagged) "),
+    ("SE", "🇸🇪  Sweden"),
     ("FI", "🇫🇮  Finland"),
     ("NO", "🇳🇴  Norway"),
     ("TR", "🇹🇷  Türkiye"),
@@ -61,6 +84,10 @@ COUNTRIES: list[tuple[str, str]] = [
     ("AU", "🇦🇺  Australia"),
     ("BR", "🇧🇷  Brazil"),
 ]
+
+# Countries whose exit pool is dominated (≳60%) by a single, heavily
+# anti-bot-flagged operator, so pinning them yields more CAPTCHAs.
+FLAGGED_COUNTRIES: frozenset[str] = frozenset({"DE", "SE", "AT", "NL", "NO"})
 
 VALID_CODES = {code for code, _ in COUNTRIES if code}
 
@@ -84,16 +111,33 @@ def normalize(code: str) -> str:
     return ""
 
 
-def torrc_lines(code: str, *, strict: bool = True) -> list[str]:
+def exclude_lines(exclude: "list[str] | tuple[str, ...] | None" = None) -> list[str]:
+    """``ExcludeExitNodes`` line for the notorious operators (see
+    :data:`BAD_EXIT_RANGES`).  Passing an empty list disables the filter."""
+    ranges = list(BAD_EXIT_RANGES if exclude is None else exclude)
+    ranges = [r.strip() for r in ranges if r and r.strip()]
+    if not ranges:
+        return []
+    return ["# Skip exit operators that anti-bot systems have pre-flagged.",
+            "ExcludeExitNodes " + ",".join(ranges)]
+
+
+def torrc_lines(code: str, *, strict: bool = True,
+                exclude: "list[str] | tuple[str, ...] | None" = None) -> list[str]:
     """torrc lines that pin the exit to *code* (``""`` means no restriction).
+
+    Always appends the ``ExcludeExitNodes`` line for the notorious operators
+    (unless *exclude* is an empty list), so the exit IP is as "clean" as Tor
+    can give — even when no country is pinned.
 
     Raises :class:`RuntimeError` if a country was requested but no GeoIP file
     exists — silently ignoring it would leak the real exit country, which is
     exactly the surprise the user asked us to avoid.
     """
     code = normalize(code)
+    exclude_block = exclude_lines(exclude)
     if not code:
-        return []
+        return exclude_block
     geoip = find_geoip()
     if not geoip:
         raise RuntimeError(
@@ -106,6 +150,7 @@ def torrc_lines(code: str, *, strict: bool = True) -> list[str]:
     if strict:
         # Never silently fall back to another country.
         lines.append("StrictNodes 1")
+    lines += exclude_block
     return lines
 
 

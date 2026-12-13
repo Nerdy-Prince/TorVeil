@@ -508,12 +508,18 @@ class MainWindow(Adw.ApplicationWindow):
                 "Tor Browser bundle installed to pin a country.")
             return
         if code:
+            extra = ""
+            if code in geoip.FLAGGED_COUNTRIES:
+                extra = (" ⚠ This country's exits are dominated by one "
+                         "heavily-blocked operator; expect more CAPTCHAs.")
             self.country_note.set_text(
                 f"Exit relays restricted to {geoip.country_name(code)}. "
-                "Onion services are unaffected.")
+                "Notorious, anti-bot-flagged operators are always skipped. "
+                "Onion services are unaffected." + extra)
         else:
             self.country_note.set_text(
-                "Anywhere — Tor chooses the exit. Pick a country for a "
+                "Anywhere — Tor chooses the exit (notorious, anti-bot-"
+                "flagged operators are skipped). Pick a country for a "
                 "specific exit region.")
 
     def _apply_country(self, _btn=None):

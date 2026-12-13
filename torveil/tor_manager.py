@@ -108,6 +108,9 @@ class TorManager:
             "CookieAuthFileGroupReadable 1",
         ]
         # Optional exit-country pin (needs a GeoIP database; raises if missing).
+        # This also always appends the ExcludeExitNodes line for the notorious,
+        # anti-bot-flagged exit operators (geoip.BAD_EXIT_RANGES), so the exit
+        # IP is as "clean" as Tor can give — even with no country pinned.
         from . import geoip
         lines += geoip.torrc_lines(exit_country)
         if transparent:
@@ -408,9 +411,18 @@ class TorManager:
             return False
         from . import geoip
         code = geoip.normalize(exit_country)
-        if code and f"ExitNodes {{{code}}}" not in text:
+        # Match real directives only — "ExitNodes " is a substring of
+        # "ExcludeExitNodes ", so a plain `in` test would misfire.
+        exit_lines = [ln for ln in text.splitlines()
+                      if ln.strip().startswith("ExitNodes ")]
+        if code and f"ExitNodes {{{code}}}" not in [ln.strip() for ln in exit_lines]:
             return False
-        if not code and "ExitNodes " in text:
+        if not code and exit_lines:
+            return False
+        # Make sure the notorious-operator exclusion is present too.
+        if geoip.exclude_lines() and not any(
+                ln.strip().startswith("ExcludeExitNodes ")
+                for ln in text.splitlines()):
             return False
         if gateway is not None and getattr(gateway, "enabled", False):
             from .gateway import torrc_lines
