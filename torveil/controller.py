@@ -57,6 +57,7 @@ class Controller:
         self.tor = TorManager()
         self.proxy = ProxyManager()
         self.tunnel = None  # lazily imported (may need root)
+        self.tunnel_backend = ""  # "tun" | "nft" | ""
         from .gateway import GatewayConfig
         self.gateway = GatewayConfig.load()
         self.snap = Snapshot()
@@ -240,8 +241,8 @@ class Controller:
             self.snap.progress = 100
 
             if transparent:
-                # Full tunnel: apply system-wide firewall rules (needs root).
-                # Capture the real IP *before* the firewall goes up — once the
+                # Full tunnel: apply system-wide capture (needs root).
+                # Capture the real IP *before* the tunnel goes up — once the
                 # tunnel is active even a "direct" request is redirected, so
                 # this is the last moment it can be measured.
                 if not self.snap.direct_ip:
@@ -249,20 +250,18 @@ class Controller:
                         self.snap.direct_ip = verify.direct_ip()
                     except Exception:
                         pass
-                self._log("Applying transparent tunnel rules…")
-                from .tunnel import TunnelManager
                 if reuse and not self.tor.tor_pid:
                     # Adopted daemon: recover its pid so the cgroup rule can
-                    # match its sockets (otherwise the tunnel would loop).
+                    # match its sockets (otherwise the firewall would loop).
                     self.tor.tor_pid = self.tor._read_pid()
                     self.tor.tor_cgroup = self.tor.cgroup_of(self.tor.tor_pid)
                     self.tor.dns_port = (self.tor.adopted_dns_port()
                                          or self.tor.dns_port)
-                self.tunnel = TunnelManager(tor_pid=self.tor.tor_pid,
-                                            dns_port=self.tor.dns_port)
-                ok, msg = self.tunnel.apply()
+
+                ok, msg, backend = self._apply_full_tunnel()
                 self._log(msg)
                 self.snap.tunnel_active = ok
+                self.tunnel_backend = backend
                 if not ok:
                     self.snap.state = State.ERROR
                     self.snap.summary = msg
@@ -270,8 +269,6 @@ class Controller:
                     self.tor.stop()
                     return
                 self._flush_dns_cache()
-                # Fail-safe: revert the firewall if Tor ever dies.
-                self.tunnel.watch(self.tor, on_lost=self._on_tunnel_lost)
             elif gateway_mode:
                 # Gateway: Tor itself listens on the chosen ports; we only
                 # record what to tell the user (and verify below).
@@ -308,6 +305,44 @@ class Controller:
         finally:
             with self._lock:
                 self._busy = False
+
+    def _apply_full_tunnel(self) -> tuple[bool, str, str]:
+        """Bring up Full-tunnel mode; prefer the Arman-style TUN backend.
+
+        The TUN backend (vendored sing-box + gvisor netstack + fake-IP DNS) is
+        the strong one: it captures every process by policy routing and
+        resolves names at Tor's exit.  The old nftables redirect is kept as a
+        fallback for systems without sing-box.
+
+        Returns ``(ok, message, backend)`` where backend is ``"tun"`` or
+        ``"nft"``.
+        """
+        from . import tunmode
+
+        if tunmode.available():
+            self._log("Applying Arman-style TUN (userspace netstack)…")
+            tun = tunmode.TunMode(socks_port=config.SOCKS_PORT,
+                                  dns_port=self.tor.dns_port)
+            okc, cmsg = tun.check_config()
+            if not okc:
+                self._log(f"sing-box config rejected ({cmsg}); falling back "
+                          "to the firewall tunnel.")
+            else:
+                ok, msg = tun.start()
+                if ok:
+                    self.tunnel = tun  # so disconnect knows what to undo
+                    return True, msg, "tun"
+                self._log(f"TUN backend failed ({msg}); falling back to the "
+                          "firewall tunnel.")
+
+        from .tunnel import TunnelManager
+        self.tunnel = TunnelManager(tor_pid=self.tor.tor_pid,
+                                    dns_port=self.tor.dns_port)
+        ok, msg = self.tunnel.apply()
+        if ok:
+            # Fail-safe: revert the firewall if Tor ever dies.
+            self.tunnel.watch(self.tor, on_lost=self._on_tunnel_lost)
+        return ok, msg, "nft"
 
     def _browser_policy_worker(self):
         """Install the Chrome/Firefox proxy policy in the background."""
@@ -412,7 +447,12 @@ class Controller:
                 except Exception:
                     pass
                 self._log("Reverting tunnel rules…")
-                self.tunnel.revert()
+                backend = getattr(self, "tunnel_backend", "nft")
+                ok, msg = self.tunnel.stop() if backend == "tun" else \
+                    self.tunnel.revert()
+                self._log(msg)
+                self.tunnel = None
+                self.tunnel_backend = ""
             self._log("Stopping Tor…")
             self.tor.stop()
             self.snap.state = State.STOPPED

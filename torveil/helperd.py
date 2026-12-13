@@ -43,6 +43,7 @@ import os
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -141,6 +142,9 @@ class HelperServer:
         self._stop = threading.Event()
         self._tunnel_stop = None
         self._tunnel_thread = None
+        self._tun_proc = None
+        self._tun_stop = None
+        self._tun_watch = None
 
     # -- privileged operations -------------------------------------------
     def _do_tunnel_apply(self, req: dict) -> dict:
@@ -226,6 +230,108 @@ class HelperServer:
             rc = policyctl.disable()
         return {"ok": rc == 0, "rc": rc}
 
+    # -- TUN (Arman-style) backend ------------------------------------------
+    def _do_tun_start(self, req: dict) -> dict:
+        """Run the vendored sing-box TUN as a supervised child."""
+        from torveil import tunmode
+
+        binary = req.get("binary") or tunmode.binary()
+        cfg = req.get("config") or str(tunmode.config_path())
+        interface = req.get("interface") or tunmode.INTERFACE_NAME
+        if not binary:
+            return {"ok": False, "error": "sing-box is not available"}
+
+        self._cancel_tun()
+        # Kill any stale copy, then start one under our own supervision.
+        tunmode._kill_existing(self.state_dir)
+
+        env = dict(os.environ)
+        env["TORVEIL_APP_PID"] = str(self.watch_pid or 0)
+        log = open(self.state_dir / "sing-box.log", "ab", buffering=0)
+        try:
+            proc = subprocess.Popen(
+                [binary, "run", "-c", cfg],
+                stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                start_new_session=True, env=env)
+        except OSError as e:
+            return {"ok": False, "error": f"could not start sing-box: {e}"}
+        try:
+            (self.state_dir / tunmode.PID_NAME).write_text(str(proc.pid))
+        except OSError:
+            pass
+
+        # Wait for the interface to come up so the caller can rely on it.
+        import time
+        up = False
+        for _ in range(120):
+            if Path(f"/sys/class/net/{interface}").exists():
+                up = True
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.25)
+        if not up:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+            return {"ok": False,
+                    "error": "sing-box did not bring the tun interface up"}
+
+        self._tun_proc = proc
+        stop = threading.Event()
+        self._tun_stop = stop
+        self._tun_watch = threading.Thread(
+            target=self._watch_tun, args=(proc, stop), daemon=True)
+        self._tun_watch.start()
+        return {"ok": True, "message": "tun up"}
+
+    def _watch_tun(self, proc, stop: threading.Event):
+        """If sing-box exits, clean the leftover rules (best effort)."""
+        while not stop.wait(1.0):
+            if proc.poll() is not None:
+                break
+        if proc.poll() is None:
+            return
+        try:
+            from torveil import tunmode
+            tunmode._cleanup_rules()
+        except Exception:
+            pass
+
+    def _cancel_tun(self):
+        stop = getattr(self, "_tun_stop", None)
+        if stop is not None:
+            stop.set()
+        proc = getattr(self, "_tun_proc", None)
+        if proc is not None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=8)
+            except Exception:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        self._tun_proc = None
+        self._tun_stop = None
+        self._tun_watch = None
+
+    def _do_tun_stop(self) -> dict:
+        from torveil import tunmode
+        self._cancel_tun()
+        tunmode._kill_existing(self.state_dir)
+        tunmode._cleanup_rules()
+        return {"ok": True, "message": "tun down"}
+
+    def _do_tun_status(self) -> dict:
+        from torveil import tunmode
+        active = Path(f"/sys/class/net/{tunmode.INTERFACE_NAME}").exists()
+        return {"ok": True, "active": active}
+
     def _dispatch(self, req: dict) -> dict:
         cmd = req.get("cmd", "")
         try:
@@ -241,6 +347,12 @@ class HelperServer:
                 return self._do_policy(True, req)
             if cmd == "policy_off":
                 return self._do_policy(False, req)
+            if cmd == "tun_start":
+                return self._do_tun_start(req)
+            if cmd == "tun_stop":
+                return self._do_tun_stop()
+            if cmd == "tun_status":
+                return self._do_tun_status()
             if cmd == "shutdown":
                 self._shutdown()
                 return {"ok": True, "message": "helper shutting down"}
@@ -251,6 +363,7 @@ class HelperServer:
     # -- lifecycle --------------------------------------------------------
     def _shutdown(self):
         self._cancel_tunnel()
+        self._cancel_tun()
         self._stop.set()
 
     def _peer_uid(self, conn: socket.socket) -> int:

@@ -9,6 +9,11 @@ venv/
 vendor/tor/
 vendor/tor-extract/
 
+# Bundled sing-box (fetched by install.sh, never committed — 93 MB)
+vendor/sing-box/sing-box
+vendor/sing-box/*.tar.gz
+vendor/sing-box/*.tgz
+
 # Caches, logs, screenshots
 .cache/
 *.log

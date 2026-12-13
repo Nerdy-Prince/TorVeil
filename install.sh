@@ -77,6 +77,41 @@ if [ -x "$VENDOR/bin/tor" ] && ls "$VENDOR/lib"/*.so* >/dev/null 2>&1; then
 fi
 
 # -----------------------------------------------------------------------------
+# 2b) Full-tunnel engine: vendored sing-box (TUN + userspace netstack).
+# -----------------------------------------------------------------------------
+# Arman VPN drives a TUN device through SagerNet's sing-tun/gvisor netstack.
+# TorVeil ships the same engine (sing-box) so Full-tunnel mode captures every
+# process by policy routing with fake-IP DNS, instead of only redirecting TCP.
+SINGBOX="$ROOT/vendor/sing-box/sing-box"
+if [ ! -x "$SINGBOX" ] && ! command -v sing-box >/dev/null 2>&1; then
+    c_info "Fetching sing-box (Full-tunnel engine, ~33 MB download)…"
+    SB_VER="1.14.9"
+    SB_URL="https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/sing-box-${SB_VER}-linux-amd64-glibc.tar.gz"
+    TMP="$(mktemp -d)"
+    if command -v curl >/dev/null 2>&1 \
+       && curl -fsSL --max-time 180 -o "$TMP/sb.tgz" "$SB_URL"; then
+        tar -xzf "$TMP/sb.tgz" -C "$TMP" 2>/dev/null
+        SRC_BIN="$(find "$TMP" -type f -name sing-box | head -1)"
+        if [ -n "$SRC_BIN" ]; then
+            mkdir -p "$ROOT/vendor/sing-box"
+            cp "$SRC_BIN" "$SINGBOX" && chmod +x "$SINGBOX"
+            sha256sum "$SINGBOX" > "$ROOT/vendor/sing-box/SHA256SUMS"
+        fi
+    fi
+    rm -rf "$TMP"
+fi
+
+if [ -x "$SINGBOX" ]; then
+    c_ok "sing-box present ($("$SINGBOX" version 2>/dev/null | head -1))."
+elif command -v sing-box >/dev/null 2>&1; then
+    c_ok "system sing-box found; Full-tunnel will use it."
+else
+    c_warn "sing-box not found — Full-tunnel will use the firewall fallback."
+    c_warn "  (install it, or restore vendor/sing-box/sing-box, to get the"
+    c_warn "   strong TUN tunnel that matches Arman VPN.)"
+fi
+
+# -----------------------------------------------------------------------------
 # 2) Python GUI dependencies check.
 # -----------------------------------------------------------------------------
 c_info "Checking GUI toolkit (GTK4 + libadwaita)…"

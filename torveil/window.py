@@ -578,9 +578,11 @@ class MainWindow(Adw.ApplicationWindow):
             "and HTTP tunnel (8118) ports and additionally installs a managed "
             "policy so <b>Chrome and Firefox</b> really use it — no root, "
             "fully reversible.\n"
-            "• <b>Full tunnel</b> rewrites nftables to redirect all TCP/DNS "
-            "through Tor, drops outbound IPv6 instead of leaking it, and runs "
-            "a fail-safe watchdog that reverts if Tor stops. It requires "
+            "• <b>Full tunnel</b> opens a real TUN device with a userspace "
+            "TCP/IP stack (the same engine Arman VPN uses), captures every "
+            "process by policy routing, and resolves names with fake-IP DNS at "
+            "Tor's exit — so apps that ignore the proxy still go through Tor. "
+            "Outbound IPv6 and UDP are dropped instead of leaked. It requires "
             "administrator rights.\n"
             "• Tor runs in <i>userspace</i> from your home folder — no system "
             "service is installed or modified.")
@@ -802,10 +804,18 @@ class MainWindow(Adw.ApplicationWindow):
         try:
             if getattr(self.ctrl, "snap", None) and self.ctrl.snap.tunnel_active:
                 from . import config
-                try:
-                    (config.STATE_DIR / "tunnel_stop").write_text("1")
-                except OSError:
-                    pass
+                # TUN backend: stop sing-box (needs the helper); nft backend:
+                # signal the root supervisor.
+                if getattr(self.ctrl, "tunnel_backend", "") == "tun":
+                    try:
+                        self.ctrl.tunnel.stop()
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        (config.STATE_DIR / "tunnel_stop").write_text("1")
+                    except OSError:
+                        pass
         except Exception:
             pass
         try:
