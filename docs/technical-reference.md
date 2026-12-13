@@ -678,6 +678,29 @@ identities.  TorVeil:
 exit in the chosen country is reachable the circuit simply does not build,
 which is the honest behaviour.
 
+#### 3.9b Excluding anti-bot-flagged exit operators
+
+Exit IPs are shared and abused, so they are pre-flagged by every WAF.  Some
+operators are far worse than others: **AS60729 "Stiftung Erneuerbare Freiheit"
+(DFRI)** runs `185.220.100.0/22` (reverse-DNS `tor-exit-*.…`), the single
+most-blocked range and ~67% of all German exits.
+
+Tor accepts IP ranges in `ExcludeExitNodes` (it does **not** accept AS numbers —
+verified: `{AS60729}` ⇒ *Invalid router list*).  TorVeil therefore always emits
+
+```
+ExcludeExitNodes 185.220.100.0/22,171.25.193.0/24,23.129.64.0/24,192.42.116.0/24
+```
+
+from `geoip.BAD_EXIT_RANGES` (even with no country pinned).  Note Tor's own
+caveat: `ExcludeExitNodes` is *advisory* under `StrictNodes` — Tor may still fall
+back to an excluded exit if nothing else works.  That is fine here: the goal is
+to *prefer* cleaner exits, not to guarantee one.
+
+The exit-country menu also marks countries whose pool is dominated by one
+flagged operator (`geoip.FLAGGED_COUNTRIES`: DE, SE, AT, NL, NO); **France** is
+the most diverse large pool and the suggested default.
+
 ### 3.10 One password for the whole session — the root helper daemon
 
 The original design asked for admin rights **twice** (once at launch, once more

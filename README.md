@@ -38,6 +38,7 @@ service is installed or modified.
 - 🧩 **Three modes** — system-wide proxy (safe, no root), full transparent tunnel (root), or a LAN-shareable Tor gateway on custom ports.
 - 🔑 **One admin prompt** — TorVeil asks for the password once, at launch, and reuses it for the whole session (browser policy + full tunnel). A **Grant administrator rights** button makes it easy to re-grant manually if the prompt was dismissed.
 - 🌍 **Pick your exit country** — restrict Tor's exit relays to a country you choose (needs a GeoIP database; a Tor Browser install is enough). TorVeil confirms the real exit country via Tor itself.
+- 🧼 **Cleaner exit IPs** — TorVeil always skips the exit *operators* whose ranges are pre-flagged by every anti-bot/WAF (e.g. the DFRI/`185.220.100.0/22` block, which is ~67% of all German exits), so you get far fewer "are you human" walls for the same anonymity.
 - 🌍 **Live verification** — shows your **exit IP** vs your **real IP** and confirms the exit is a Tor node.
 - 🔄 **New identity** — rotate to a fresh Tor circuit in one click.
 - 📜 **Live activity log** — stream Tor's bootstrap and notices right in the app.
@@ -59,6 +60,25 @@ A GeoIP database is required. It is found automatically from: the
 `tor-geoipdb` package (`/usr/share/tor/geoip`), or an installed **Tor Browser**
 bundle. If none is present, the dropdown says so instead of silently ignoring
 your choice.
+
+### Anti-bot "are you human" walls
+
+Tor exit IPs are shared and routinely abused, so they are pre-flagged
+everywhere — this is inherent to Tor, not a TorVeil bug. It is far worse on
+some operators: **AS60729 "Stiftung Erneuerbare Freiheit" (DFRI)** runs the
+`185.220.100.0/22` range (named `tor-exit-*`), the single most-blocked range on
+the internet and **~67% of all German exits**. Pinning **DE** therefore lands
+you on it about two times out of three.
+
+TorVeil mitigates this by always adding an `ExcludeExitNodes` line for the
+notorious operators (`geoip.BAD_EXIT_RANGES`). You still get a Tor exit, just a
+less-flagged one. For the fewest challenges, prefer a country with a **diverse**
+exit pool — **France** (largest operator ≈25%) is a good default; the dropdown
+marks the flagged countries.
+
+> Even so, Tor will never be CAPTCHA-free on aggressive sites. For a genuinely
+> clean IP you need a non-Tor exit (a VPS or a residential proxy), which is a
+> different design from TorVeil.
 
 ---
 
