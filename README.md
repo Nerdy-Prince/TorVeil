@@ -36,6 +36,7 @@ service is installed or modified.
 
 - 🔒 **One-click connect** — starts a userspace Tor daemon, bootstraps, and applies routing.
 - 🧩 **Three modes** — system-wide proxy (safe, no root), full transparent tunnel (root), or a LAN-shareable Tor gateway on custom ports.
+- 🔑 **One admin prompt** — TorVeil asks for the password once, at launch, and reuses it for the whole session (browser policy + full tunnel). A **Grant administrator rights** button makes it easy to re-grant manually if the prompt was dismissed.
 - 🌍 **Pick your exit country** — restrict Tor's exit relays to a country you choose (needs a GeoIP database; a Tor Browser install is enough). TorVeil confirms the real exit country via Tor itself.
 - 🌍 **Live verification** — shows your **exit IP** vs your **real IP** and confirms the exit is a Tor node.
 - 🔄 **New identity** — rotate to a fresh Tor circuit in one click.
@@ -105,10 +106,13 @@ python3 -m torveil        # from the project root
 
 ## Usage
 
-1. Open TorVeil.
+1. Open TorVeil — it asks for the administrator password **once** (needed for
+   Full-tunnel mode). Grant it; the prompt will not come back this session. If
+   you dismiss it by mistake, press **Grant administrator rights** in the window.
 2. Pick a **routing mode**:
    - **System proxy** — recommended, no root.
-   - **Full tunnel** — routes *everything*; needs admin rights.
+   - **Full tunnel** — routes *everything*; uses the admin rights already granted.
+   - **Gateway** — shares Tor on ports you choose.
 3. Press **Connect**. Watch the orb turn green and the metrics fill in.
 4. Use **Rotate circuit** (⋮ menu) for a brand-new exit IP at any time.
 5. Press **Disconnect** to revert cleanly.
@@ -215,8 +219,18 @@ curl --socks5-hostname 192.168.1.102:9150 https://check.torproject.org/api/ip
 > on a crash or `SIGKILL`. Only share on networks you trust.
 
 Applied atomically with `nft -f`, and the privileged part is a tiny auditable
-helper (`torveil.tunnelctl`) invoked through `pkexec` — so you get a normal
-graphical admin prompt.
+helper (`torveil.tunnelctl`) invoked through the launch-time root helper (or
+`pkexec` as a fallback).
+
+> [!IMPORTANT]
+> **TorVeil asks for the administrator password once, when the app opens.**
+> That one authorisation starts a small root helper
+> (`torveil.helperd`, a UNIX socket only your user may connect to) that performs
+> the privileged work — applying the tunnel firewall and the browser proxy
+> policy — for the rest of the session. So Full-tunnel mode does **not** ask
+> again mid-connect. If the prompt is ever missed there is also a
+> **“Grant administrator rights”** button in the window, and **Relinquish
+> admin rights** in the menu stops the helper immediately.
 
 > [!IMPORTANT]
 > **The tunnel can never outlive the app.** Applying it arms a *detached root
@@ -245,7 +259,10 @@ torveil/
 │   ├── policyctl.py      # Chrome/Firefox managed proxy policy (root)
 │   ├── nftrules.py       # the nftables ruleset (single source of truth)
 │   ├── tunnel.py         # transparent tunnel policy + watchdog (root)
-│   ├── tunnelctl.py      # tiny privileged nft helper (pkexec)
+│   ├── tunnelctl.py      # tiny privileged nft helper
+│   ├── helperd.py        # one-password root helper (UNIX socket, session)
+│   ├── admincheck.py     # named no-op helper for the launch-time prompt
+│   ├── polkit.py         # find/start a polkit agent, request admin rights
 │   ├── verify.py         # prove traffic exits through Tor
 │   ├── config.py         # paths, ports, defaults
 │   ├── brand.py          # identity / links (Nerdy Prince)
@@ -291,10 +308,12 @@ ask for admin rights through `pkexec`):
 `bash scratch/run_tests.sh` runs all four in order and cleans up afterwards.
 
 > [!IMPORTANT]
-> The browser policy and the tunnel both need `pkexec`. Expect one password
-> prompt when you first press **Connect** — and one more if you choose
-> **Full tunnel**. If a prompt is dismissed, proxy mode still protects every
-> other app and the activity log says the browser policy was skipped.
+> TorVeil asks for the administrator password **once, at launch**, and reuses
+> that authorisation for the whole session (browser policy + full tunnel). The
+> browser policy and the tunnel then need no further prompt. If a prompt is ever
+> dismissed, proxy mode still protects every other app and the activity log says
+> the browser policy was skipped — press **Grant administrator rights** in the
+> window to try again.
 
 For the full technical background (torrc semantics, the canonical nftables
 rulesets, the Tor control protocol, cgroup-v2 loop prevention, and how

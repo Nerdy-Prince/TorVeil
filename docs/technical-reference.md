@@ -655,6 +655,54 @@ identities.  TorVeil:
 exit in the chosen country is reachable the circuit simply does not build,
 which is the honest behaviour.
 
+### 3.10 One password for the whole session — the root helper daemon
+
+The original design asked for admin rights **twice** (once at launch, once more
+when Full-tunnel was applied), and worsening it, the dialog often **never
+appeared at all**.
+
+Root cause of "the password window never opens": TorVeil called
+``pkexec --action <id> <program>``.  That is not a real ``pkexec`` option — not
+in polkit 127, which Ubuntu 26.04 ships.  ``pkexec`` interpreted ``--action`` as
+the **program to run** and exited immediately with
+``Cannot run program --action: No such file or directory`` (rc 127), which the
+caller mis-reported as "authentication cancelled".  The prompt was never
+attempted.
+
+The fix and the redesign, in order:
+
+1. **Never pass ``--action``.**  ``pkexec`` selects the branded action on its own
+   by matching the program against an action's
+   ``org.freedesktop.policykit.exec.path`` annotation.  TorVeil's ``.policy``
+   annotates ``/usr/bin/python3`` (the interpreter every helper runs under), so
+   running ``pkexec /usr/bin/python3 …`` shows the TorVeil-branded dialog
+   automatically.  ``polkit.pkexec_supports_action_flag()`` probes ``--help`` and
+   only adds the flag on a ``pkexec`` that genuinely supports it.
+2. **Ask once.**  At launch the app runs ``polkit.ensure_helperd()``, which
+   authenticates once and starts ``torveil.helperd`` — a small **root daemon**
+   that owns a UNIX-domain socket in the state dir (mode ``0600``, owned by the
+   user).  Every caller is checked with ``SO_PEERCRED``, and the daemon does
+   *only* the two privileged jobs TorVeil already had: the ``inet torveil``
+   firewall table (via ``tunnelctl``) and the Chrome/Firefox proxy policy (via
+   ``policyctl``).  Nothing else.
+3. **Reuse it.**  ``TunnelManager.apply()`` and the browser-policy path call the
+   helper first; only if it is absent do they fall back to one-shot ``pkexec``.
+   So Full-tunnel no longer prompts mid-connect.
+4. **Manual path.**  A **Grant administrator rights** button in the window (and
+   an ``Adw.Banner`` shown while rights are missing) retries the prompt; the ⋮
+   menu has **Relinquish admin rights** to stop the daemon immediately.
+
+Lifecycle of the helper itself:
+
+| Event | Result |
+|---|---|
+| App closes normally | ``_on_close`` sends ``shutdown``; the daemon stops, removing its socket/pid file |
+| App crashes / `SIGKILL` | the daemon watches the app pid (with a start-time guard) and exits on its own; before exiting it reverts the tunnel |
+| Logout | the daemon is in the user session's state dir; a stale socket is replaced on next start |
+
+Because the helper is a pure optimisation, **if it is not running everything
+still works** — the app just falls back to one-shot ``pkexec`` prompts.
+
 ---
 
 

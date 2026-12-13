@@ -154,7 +154,14 @@ class TunnelManager:
     def revert(self) -> tuple[bool, str]:
         if self.backend() == "none":
             return False, "No firewall backend available."
-        # Fast, password-free path first: tell the armed root supervisor to
+        # Preferred path: the launch-time root helper tears it down instantly
+        # with the authorisation the user already gave (no second prompt).
+        from . import helperd
+        if helperd.running(str(config.STATE_DIR)):
+            ok, reply = helperd.call("tunnel_revert", timeout=30)
+            if ok and reply.get("ok"):
+                return True, "Transparent tunnel reverted."
+        # Fast, password-free path: tell the armed root supervisor to
         # stand down.  It deletes the table within ~1 s and needs no auth, so a
         # normal Disconnect never depends on the polkit cache being warm.
         self.signal_stop()
@@ -244,18 +251,35 @@ class TunnelManager:
         return True, f"tunnel {action} ok (as administrator)."
 
     def _elevated_supervise(self) -> tuple[bool, str]:
-        """Apply the rules *and* arm a detached root monitor via pkexec.
+        """Apply the rules *and* arm a root monitor, escalating only if needed.
 
-        This is what the GUI uses: the root monitor reverts the table if the
-        app ever dies (crash, SIGKILL, logout), so a killed GUI can never leave
-        the machine black-holed.  The in-app watchdog stays as a fast first
-        line of defence (it reacts in ~2 s).
+        Preferred path: the long-lived root helper started at app launch (one
+        password for the whole session — see :mod:`torveil.helperd`).  If it
+        is not running we fall back to a one-shot ``pkexec`` that applies the
+        rules and arms a detached monitor.
         """
         import sys
 
         if not self.cgroup():
             return False, ("Tor is not isolated in its own cgroup; refusing to "
                            "apply the tunnel because it would not protect you.")
+
+        # 1. Reuse the launch-time authorisation if the helper is up.
+        from . import helperd
+        ok, reply = helperd.call(
+            "tunnel_apply",
+            trans=self.trans_port, dns=self.dns_port,
+            cgroup=self.cgroup(), virtual_net=self.virtual_net,
+            kill_switch=self.kill_switch,
+            app_pid=os.getpid(), tor_pid=self.tor_pid or 0)
+        if ok and reply.get("ok"):
+            self._write_state()
+            return True, "tunnel applied (via administrator helper)."
+        # A reachable helper that *refused* is authoritative: report it.
+        if ok and reply.get("error"):
+            return False, f"tunnel apply failed: {reply['error']}"
+
+        # 2. No helper: one-shot pkexec that supervises and detaches.
         if not _have("pkexec"):
             return self._elevated("apply")
         root = str(config.PROJECT_ROOT)

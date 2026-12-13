@@ -145,8 +145,41 @@ def ensure_agent(timeout: float = 5.0) -> tuple[bool, str]:
     return True, f"started {Path(binary).name} (still initialising)"
 
 
-# The branded action installed by install.sh (see assets/*.policy).
+# The branded action installed by install.sh (see assets/*.policy).  pkexec
+# selects it *automatically* by matching the program it is asked to run
+# against the action's ``org.freedesktop.policykit.exec.path`` annotation —
+# there is no command-line flag for it.
 ACTION_ID = "io.github.NerdyPrince.TorVeil.admin"
+
+_ACTION_FLAG_CACHE: Optional[bool] = None
+
+
+def pkexec_supports_action_flag() -> bool:
+    """True only if this ``pkexec`` really implements ``--action``.
+
+    This is the bug that made "the password window never opens": the code
+    used to *always* pass ``--action <id>``, but pkexec 127 — the current
+    version on Ubuntu 26.04 — has no such option.  It treats ``--action`` as
+    the **program to run** and dies with
+    ``Cannot run program --action: No such file or directory`` (rc 127),
+    which the caller then reported as "authentication cancelled".  The dialog
+    was never even attempted.
+
+    pkexec picks the branded action by itself from the installed annotation,
+    so when this returns ``False`` we simply run ``pkexec <program> …``.
+    """
+    global _ACTION_FLAG_CACHE
+    if _ACTION_FLAG_CACHE is not None:
+        return _ACTION_FLAG_CACHE
+    supported = False
+    try:
+        p = subprocess.run(["pkexec", "--help"], capture_output=True,
+                           text=True, timeout=5)
+        supported = "--action" in (p.stdout + p.stderr)
+    except (OSError, subprocess.SubprocessError):
+        supported = False
+    _ACTION_FLAG_CACHE = supported
+    return supported
 
 
 def request_admin(helper_argv: list[str], timeout: float = 300,
@@ -156,6 +189,12 @@ def request_admin(helper_argv: list[str], timeout: float = 300,
     Returns ``(granted, message)``.  ``granted`` means the command actually ran
     as root; a cancelled or unanswered prompt is a normal, prompt-returning
     ``(False, …)``.
+
+    Branding: the dialog is titled by our ``.policy`` action, which pkexec
+    matches through the ``exec.path`` annotation on ``/usr/bin/python3`` (the
+    interpreter every TorVeil helper runs under).  ``action_id`` is therefore
+    informational — it is only turned into a ``--action`` flag on the rare
+    pkexec that actually supports one.
     """
     from . import proc
 
@@ -164,10 +203,8 @@ def request_admin(helper_argv: list[str], timeout: float = 300,
         return False, msg
 
     cmd = ["pkexec"]
-    if action_id and policy_installed(action_id):
-        # A custom action gives the dialog a clear, branded message.  Passing
-        # --action for an action that is not installed makes pkexec refuse
-        # outright, so this is gated on the .policy file actually existing.
+    if (action_id and policy_installed(action_id)
+            and pkexec_supports_action_flag()):
         cmd += ["--action", action_id]
     r = proc.run([*cmd, *helper_argv], timeout=timeout)
     if r.timed_out:
@@ -175,10 +212,15 @@ def request_admin(helper_argv: list[str], timeout: float = 300,
                        "was entered")
     if r.returncode == 0:
         return True, "administrator rights granted"
-    if r.returncode in (126, 127):
+    detail = (r.stderr or r.stdout or "").strip()
+    if r.returncode == 126:
         return False, ("administrator authentication was cancelled — the "
                        "password dialog was dismissed")
-    detail = (r.stderr or r.stdout or "").strip()
+    if r.returncode == 127:
+        # pkexec could not start the helper at all (e.g. a missing
+        # interpreter).  Do not mis-report this as a cancellation.
+        return False, ("could not start the privileged helper: "
+                       + (detail or "pkexec returned 127"))
     return False, detail or "administrator authentication failed"
 
 
@@ -199,3 +241,66 @@ def prime(timeout: float = 180) -> tuple[bool, str]:
             "sys.exit(main(sys.argv[1:]))" % str(config.PROJECT_ROOT))
     return request_admin([_sys.executable, "-c", code], timeout=timeout,
                          action_id=ACTION_ID)
+
+
+def start_helperd(timeout: float = 180) -> tuple[bool, str]:
+    """Ask for admin rights once and start the long-lived root helper.
+
+    This is the *single* password prompt the user sees when they open TorVeil.
+    The helper is detached into its own session (double fork) so it outlives
+    the ``pkexec`` call and serves the app for the rest of the session; the
+    tunnel then needs no further prompts.  Falls back cleanly if the user
+    cancels — the caller keeps working in one-shot ``pkexec`` mode.
+    """
+    import sys as _sys
+
+    from . import config, helperd
+
+    if helperd.running(str(config.STATE_DIR)):
+        return True, "administrator helper already running"
+
+    root = str(config.PROJECT_ROOT)
+    uid = os.getuid()
+    state = str(config.STATE_DIR)
+    watch = os.getpid()
+    # Double-fork so the daemon is reparented to init and survives this call.
+    # It also watches our pid and exits on its own if the app goes away, so no
+    # root process is ever left behind.
+    code = (
+        "import os, sys\n"
+        "sys.path.insert(0, %r)\n"
+        "if os.fork() > 0: os._exit(0)\n"
+        "os.setsid()\n"
+        "if os.fork() > 0: os._exit(0)\n"
+        "d = os.open(os.devnull, os.O_RDWR)\n"
+        "os.dup2(d, 0); os.dup2(d, 1); os.dup2(d, 2)\n"
+        "from torveil.helperd import main\n"
+        "sys.exit(main(['serve', '--uid', %r, '--state-dir', %r, "
+        "'--watch-pid', %r]))\n"
+        % (root, str(uid), state, str(watch)))
+
+    granted, msg = request_admin([_sys.executable, "-c", code],
+                                 timeout=timeout, action_id=ACTION_ID)
+    if not granted:
+        return False, msg
+
+    # The pkexec call returns as soon as the daemon detaches; wait for its
+    # socket to come up so the caller can rely on it immediately.
+    import time
+    deadline = time.time() + 8.0
+    while time.time() < deadline:
+        if helperd.running(state):
+            return True, "administrator helper ready"
+        time.sleep(0.2)
+    return False, ("administrator rights were granted, but the background "
+                   "helper did not start — falling back to asking again when "
+                   "needed")
+
+
+def ensure_helperd(timeout: float = 180) -> tuple[bool, str]:
+    """Make sure the root helper is up, prompting once if it is not."""
+    from . import config, helperd
+
+    if helperd.running(str(config.STATE_DIR)):
+        return True, "administrator helper running"
+    return start_helperd(timeout=timeout)

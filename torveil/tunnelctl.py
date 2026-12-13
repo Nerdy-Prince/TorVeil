@@ -104,6 +104,72 @@ def _start_time(pid: int) -> str:
         return ""
 
 
+def run_monitor(*, uid: int, trans: int, dns: int, cgroup: str,
+                virtual_net: str, kill_switch: bool, state_dir: str | None,
+                app_pid: int, tor_pid: int = 0,
+                stop_event=None) -> int:
+    """Watch the tunnel and revert it the moment it is no longer wanted.
+
+    Used both by the detached one-shot supervisor (:func:`supervise`) and by
+    the long-lived :mod:`torveil.helperd` root daemon.  It blocks until one of
+    these happens, then deletes our table and state files:
+
+    * *stop_event* is set (the daemon was told to stand down),
+    * the stop file appears / the app pid dies / the app pid is reused,
+    * Tor's pid dies.
+
+    While it runs it also re-asserts the table if something else removes it
+    (another VPN, ``nft flush ruleset``); it only ever touches its own
+    ``inet torveil`` table.
+    """
+    pidfile = _supervisor_pid_file(state_dir)
+    try:
+        pidfile.parent.mkdir(parents=True, exist_ok=True)
+        pidfile.write_text(str(os.getpid()))
+        if uid:
+            os.chown(pidfile, uid, uid)
+    except OSError:
+        pass
+
+    try:
+        rules = nftrules.build_rules(
+            trans_port=trans, dns_port=dns, cgroup=cgroup,
+            virtual_net=virtual_net, uid=uid, kill_switch=kill_switch)
+    except Exception:
+        rules = ""
+
+    stop_file = _stop_file(state_dir)
+    import time
+    app_start = _start_time(app_pid)
+    while True:
+        if stop_event is not None:
+            if stop_event.wait(1.0):
+                break
+        else:
+            time.sleep(1.0)
+        if stop_file.exists():
+            break
+        if not _pid_alive(app_pid):
+            break
+        # PID-reuse guard: if the start time changed, it is not our app.
+        if app_start and _start_time(app_pid) != app_start:
+            break
+        if tor_pid and not _pid_alive(tor_pid):
+            break
+        if rules:
+            p = _nft(["list", "table", "inet", TABLE])
+            if p.returncode != 0:
+                _nft(["-f", "-"], stdin=rules)
+
+    _nft(["delete", "table", "inet", TABLE])
+    for f in (_state_file(state_dir), pidfile, stop_file):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    return 0
+
+
 def supervise(*, uid: int, trans: int, dns: int, cgroup: str, virtual_net: str,
               kill_switch: bool, state_dir: str | None, app_pid: int,
               tor_pid: int = 0) -> int:
@@ -157,60 +223,9 @@ def supervise(*, uid: int, trans: int, dns: int, cgroup: str, virtual_net: str,
         print(f"warning: could not detach supervisor: {e}", file=sys.stderr)
         return 0
 
-    pidfile = _supervisor_pid_file(state_dir)
-    try:
-        pidfile.parent.mkdir(parents=True, exist_ok=True)
-        pidfile.write_text(str(os.getpid()))
-        if uid:
-            os.chown(pidfile, uid, uid)
-    except OSError:
-        pass
-
-    # Pre-build the ruleset so the monitor can re-assert it if something else
-    # (another VPN, a `nft flush ruleset`, an init script) removes our table
-    # while the app is still running.  Re-applying only ever touches our own
-    # `inet torveil` table.
-    try:
-        rules = nftrules.build_rules(
-            trans_port=trans, dns_port=dns, cgroup=cgroup,
-            virtual_net=virtual_net, uid=uid, kill_switch=kill_switch)
-    except Exception:
-        rules = ""
-
-    stop_file = _stop_file(state_dir)
-
-    import time
-    app_start = _start_time(app_pid)
-    ticks = 0
-    while True:
-        time.sleep(1.0)
-        ticks += 1
-        # A clean Disconnect drops a stop file / removes the pid file; both
-        # mean "the app is done with the tunnel".
-        if stop_file.exists():
-            break
-        if not _pid_alive(app_pid):
-            break
-        # PID-reuse guard: if the start time changed, it is not our app.
-        if app_start and _start_time(app_pid) != app_start:
-            break
-        if tor_pid and not _pid_alive(tor_pid):
-            break
-        # Self-heal: table vanished while we are still supposed to be
-        # tunnelling (e.g. another VPN or a `nft flush ruleset` removed it).
-        # Re-asserting only ever touches our own `inet torveil` table.
-        if rules:
-            p = _nft(["list", "table", "inet", TABLE])
-            if p.returncode != 0:
-                _nft(["-f", "-"], stdin=rules)
-
-    _nft(["delete", "table", "inet", TABLE])
-    for f in (_state_file(state_dir), pidfile, stop_file):
-        try:
-            f.unlink()
-        except OSError:
-            pass
-    return 0
+    return run_monitor(uid=uid, trans=trans, dns=dns, cgroup=cgroup,
+                       virtual_net=virtual_net, kill_switch=kill_switch,
+                       state_dir=state_dir, app_pid=app_pid, tor_pid=tor_pid)
 
 
 def _nft(args: list[str], stdin: str | None = None) -> subprocess.CompletedProcess:

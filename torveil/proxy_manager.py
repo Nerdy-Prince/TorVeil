@@ -333,6 +333,24 @@ class ProxyManager:
         if action == "on" and self.browser_policy_present():
             return True, "browser policy already installed"
 
+        # Preferred: reuse the launch-time authorisation via the root helper
+        # (no second password prompt).
+        from . import helperd
+        if helperd.running(str(config.STATE_DIR)):
+            if action == "on":
+                ok, reply = helperd.call(
+                    "policy_on", timeout=int(timeout),
+                    host=self.http_host, port=self.http_port,
+                    socks=self.socks_port)
+            else:
+                ok, reply = helperd.call("policy_off", timeout=int(timeout))
+            if ok and reply.get("ok"):
+                return True, ("browser policy applied" if action == "on"
+                              else "browser policy removed")
+            if ok:
+                return True, ("browser policy skipped (%s)"
+                              % reply.get("error", "helper error"))
+
         code = ("import sys; sys.path.insert(0, %r); "
                 "from torveil.policyctl import main; sys.exit(main(sys.argv[1:]))"
                 % str(config.PROJECT_ROOT))

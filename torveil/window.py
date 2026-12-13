@@ -59,7 +59,11 @@ class MainWindow(Adw.ApplicationWindow):
 
     # -- administrator rights ------------------------------------------------
     def _request_admin_on_launch(self):
-        """Show the polkit password dialog right after the window appears."""
+        """Show the polkit password dialog right after the window appears.
+
+        On success this also starts the long-lived root helper, so Tunnel mode
+        never asks again for the rest of the session.
+        """
         threading.Thread(target=self._admin_worker, daemon=True).start()
         return False
 
@@ -69,17 +73,58 @@ class MainWindow(Adw.ApplicationWindow):
         ok, msg = polkit.ensure_agent()
         if not ok:
             GLib.idle_add(self._log_idle, f"[admin] {msg}")
+            GLib.idle_add(self._set_admin_state, False, msg)
             return
 
-        ok, msg = polkit.prime()
+        ok, msg = polkit.ensure_helperd()
         if ok:
             GLib.idle_add(self._log_idle,
-                          "[admin] Administrator rights confirmed — tunnel "
-                          "mode is ready.")
+                          "[admin] Administrator rights granted — the "
+                          "password is not asked again this session.")
         else:
-            GLib.idle_add(self._log_idle,
-                          f"[admin] {msg} — proxy mode still works without "
-                          "admin rights.")
+            GLib.idle_add(self._log_idle, f"[admin] {msg}")
+        GLib.idle_add(self._set_admin_state, ok, msg)
+
+    def _set_admin_state(self, granted: bool, msg: str = ""):
+        """Reflect the admin-rights state in the UI (band + button)."""
+        if getattr(self, "admin_band", None) is not None:
+            self.admin_band.set_revealed(not granted)
+        if getattr(self, "_admin_label", None) is not None:
+            if granted:
+                self._admin_label.set_label("Administrator rights granted")
+                self._admin_icon.set_from_icon_name("emblem-ok-symbolic")
+                self.admin_btn.remove_css_class("tv-grant")
+            else:
+                self._admin_label.set_label("Grant administrator rights")
+                self._admin_icon.set_from_icon_name("dialog-password-symbolic")
+                self.admin_btn.add_css_class("tv-grant")
+        return False
+
+    def _admin_button_text(self) -> str:
+        """Label of the admin button (used by tests and accessibility)."""
+        return self._admin_label.get_label() if getattr(
+            self, "_admin_label", None) is not None else ""
+
+    def _grant_admin_clicked(self, _btn=None):
+        """Manual retry — in case the launch-time prompt was dismissed."""
+        if getattr(self, "admin_btn", None) is not None:
+            self.admin_btn.set_sensitive(False)
+            self._admin_label.set_label("Waiting for password…")
+        threading.Thread(target=self._admin_retry_worker, daemon=True).start()
+
+    def _admin_retry_worker(self):
+        from . import polkit
+        ok, msg = polkit.ensure_helperd()
+        GLib.idle_add(self._log_idle,
+                      "[admin] Administrator rights granted." if ok
+                      else f"[admin] {msg}")
+        GLib.idle_add(self._admin_btn_reenable)
+        GLib.idle_add(self._set_admin_state, ok, msg)
+
+    def _admin_btn_reenable(self):
+        if getattr(self, "admin_btn", None) is not None:
+            self.admin_btn.set_sensitive(True)
+        return False
 
     # -- CSS ----------------------------------------------------------------
     def _load_css(self):
@@ -128,6 +173,7 @@ class MainWindow(Adw.ApplicationWindow):
             ("Rotate circuit (new identity)", self._rotate),
             ("Re-check my IP", self._recheck),
             ("Open log folder", self._open_log_dir),
+            ("Relinquish admin rights", self._relinquish_admin),
             ("About TorVeil", self._about),
         ]:
             b = Gtk.Button(label=label)
@@ -149,6 +195,16 @@ class MainWindow(Adw.ApplicationWindow):
         root.set_margin_end(26)
         root.add_css_class("tv-app")
 
+        # Admin-rights banner: only shown while admin rights have not been
+        # granted, with a button to grant them manually in case the launch
+        # prompt was dismissed.
+        self.admin_band = Adw.Banner(
+            title="Administrator rights are needed for Full-tunnel mode",
+            button_label="Grant",
+            revealed=False)
+        self.admin_band.connect("button-clicked", self._grant_admin_clicked)
+        root.append(self.admin_band)
+
         # hero orb
         self.orb = StatusOrb()
         root.append(self.orb)
@@ -167,6 +223,24 @@ class MainWindow(Adw.ApplicationWindow):
 
         # mode switch
         root.append(self._build_mode_switch())
+
+        # Explicit, always-available admin control.  The launch prompt is
+        # automatic, but this guarantees a manual path if it is ever missed.
+        self.admin_btn = Gtk.Button()
+        self.admin_btn.add_css_class("flat")
+        self.admin_btn.add_css_class("tv-grant")
+        self.admin_btn.set_halign(Gtk.Align.CENTER)
+        self.admin_btn.set_tooltip_text(
+            "Ask for the administrator password now (needed for Full tunnel "
+            "mode). TorVeil also asks automatically when it starts.")
+        self._admin_icon = Gtk.Image.new_from_icon_name("dialog-password-symbolic")
+        self._admin_label = Gtk.Label(label="Grant administrator rights")
+        _inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        _inner.append(self._admin_icon)
+        _inner.append(self._admin_label)
+        self.admin_btn.set_child(_inner)
+        self.admin_btn.connect("clicked", self._grant_admin_clicked)
+        root.append(self.admin_btn)
 
         # metrics
         metrics = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
@@ -582,6 +656,15 @@ class MainWindow(Adw.ApplicationWindow):
     def _open_log_dir(self, _b=None):
         subprocess.Popen(["xdg-open", str(config.LOG_DIR)])
 
+    def _relinquish_admin(self, _b=None):
+        """Stop the root helper and drop elevated rights until asked again."""
+        from . import helperd, polkit
+        ok, _ = helperd.call("shutdown", timeout=10)
+        self._log_idle("[admin] " + ("Administrator helper stopped." if ok
+                                     else "No administrator helper was running."))
+        self._set_admin_state(False)
+        return False
+
     def _about(self, _b=None):
         about = Adw.AboutWindow(
             application_name=brand.APP_NAME,
@@ -727,6 +810,14 @@ class MainWindow(Adw.ApplicationWindow):
             pass
         try:
             self.ctrl.tor.stop()
+        except Exception:
+            pass
+        # Stop the root helper too: it holds elevated rights for the session
+        # and should not outlive the app.  If the tunnel is still up its
+        # monitor reverts the firewall first.
+        try:
+            from . import helperd
+            helperd.call("shutdown", timeout=5)
         except Exception:
             pass
         # Quit the application once this single window closes.

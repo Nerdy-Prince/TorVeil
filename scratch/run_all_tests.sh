@@ -31,6 +31,7 @@ echo "### Fast, no-root proofs ###"
 run safety-guard    scratch/test_tunnel_safety.py
 run config-match    scratch/test_config_match.py
 run port-reuse      scratch/test_port_reuse.py
+run helper-protocol scratch/test_helperd.py
 
 echo "### Live Tor proofs (no root) ###"
 run selftest        -m torveil.selftest

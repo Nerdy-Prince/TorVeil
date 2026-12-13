@@ -109,6 +109,15 @@ button.tv-danger {
   color: #ffffff;
 }
 
+button.tv-grant {
+  border-radius: 12px;
+  font-weight: 700;
+}
+
+banner {
+  border-radius: 12px;
+}
+
 /* ---- Mode selector ------------------------------------------------------- */
 .tv-mode-btn {
   border-radius: 12px;
