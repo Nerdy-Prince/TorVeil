@@ -375,6 +375,29 @@ table ip6 torveil_kill6 {
 
 > **DHCPv6 / SLAAC**: dropping all of `output` v6 can break IPv6 auto-config. That's fine while mode B is active, but must be reverted cleanly (Sec. 3).
 
+### 2.4b UDP handling — fail closed
+
+Tor's `TransPort` is **TCP-only**; it cannot carry UDP (its `DNSPort` is the one
+exception, and Tor itself forwards the query over its own TCP circuits).  A
+naïve ruleset that only redirects TCP therefore lets **all other UDP escape
+directly** — QUIC/HTTP3 (which browsers use aggressively), WireGuard, DNS over
+varies, game and VoIP traffic — leaking the real IP even though the app says
+"Protected".
+
+TorVeil therefore adds a `block_udp` chain that **drops** every outbound IPv4
+UDP packet except:
+
+* loopback (so Tor's already-redirected DNS to `127.0.0.1:<dns>` passes), and
+* the local network (`10/8`, `172.16/12`, `192.168/16`, link-local, multicast)
+  so DHCP renewal and mDNS keep working.
+
+It runs at `priority -50` (after `nat_output`'s `-100`), so the DNS redirect has
+already happened by the time it looks.  The chain is idempotent, lives in the
+same `inet torveil` table, and is removed with the rest on Disconnect.  This is
+what turns the tunnel from a *TCP proxy* into a genuine **full tunnel**: the
+only traffic that leaves is TCP through Tor.
+
+
 ### 2.5 conntrack / state and chain placement
 
 - Use `ct state established,related accept` in the **filter** chain so replies to allowed flows return. Do **not** try to do connection-state matching in the `nat` chain for the *first* packet — NAT only sees the first packet by definition (nft man: *"Only the first packet of a connection actually traverses this chain"*).

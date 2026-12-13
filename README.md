@@ -20,7 +20,7 @@ Made with ♥ by **[Nerdy Prince](https://github.com/Nerdy-Prince)** · [@Nerdy_
 | Mode | Root needed? | What it does |
 |------|:-----------:|--------------|
 | 🧩 **System proxy** | ❌ No | Points your desktop at Tor's SOCKS5 (`9050`) and HTTP tunnel (`8118`) ports **and installs a managed policy for Chrome + Firefox** (they ignore the GNOME proxy on XFCE). Every app that respects a proxy now goes through Tor. |
-| 🌐 **Full tunnel** | ✅ Yes | Rewrites `nftables` to redirect **all** TCP + DNS through Tor at the firewall level — for every app, even ones that ignore proxy settings. Outbound IPv6 is dropped instead of leaked, and a **detached root supervisor** reverts the rules if Tor *or the app* ever stops — even on a crash or `SIGKILL`. |
+| 🌐 **Full tunnel** | ✅ Yes | Rewrites `nftables` to redirect **all** TCP + DNS through Tor at the firewall level — for every app, even ones that ignore proxy settings. Outbound IPv6 **and non-DNS UDP (QUIC/HTTP3) are dropped, not leaked**, and a **detached root supervisor** reverts the rules if Tor *or the app* ever stops — even on a crash or `SIGKILL`. |
 | 🔌 **Gateway** | ❌ No | Runs Tor on **ports you choose** (SOCKS + optional HTTP) and, if you want, binds them to your LAN so **other machines/devices** can point at this computer as a Tor gateway. Tor dies the instant the app exits, so the ports never outlive it. |
 
 Tor itself runs fully in **userspace** from your home directory — no system
@@ -180,6 +180,15 @@ table inet torveil {
     ip6 daddr { ::1, fe80::/10, ff00::/8 } return
     socket cgroupv2 level 5 "…torveil-tor.scope" return
     drop                                   # never silently leak IPv6
+  }
+  chain block_udp {                        # Tor is TCP-only: fail closed on UDP
+    type filter hook output priority -50; policy accept;
+    meta nfproto != ipv4 return
+    meta l4proto != udp return
+    oif "lo" return
+    ip daddr 127.0.0.0/8 return             # DNS already redirected to loopback
+    ip daddr { 10.0.0.0/8, … } return       # keep LAN (DHCP, mDNS)
+    drop                                   # QUIC/WireGuard/games never leak
   }
 }
 ```

@@ -37,6 +37,15 @@ r0 = nftrules.build_rules(trans_port=9040, dns_port=5399, cgroup="", uid=1000)
 check("no cgroupv2", "socket cgroupv2" not in r0)
 check("no skuid", "skuid" not in r0)
 
+print("[2b] full tunnel fails closed for non-DNS UDP and IPv6")
+check("has block_udp chain", "chain block_udp" in r)
+check("has block_ipv6 chain", "chain block_ipv6" in r)
+# The UDP chain must actually drop, not just match.  (Split on the closing
+# brace of the chain body: `}}\n    }}` ends it.)
+udp_chain = r[r.index("chain block_udp"): r.index("chain block_udp") + 1600]
+check("block_udp drops", "drop" in udp_chain)
+check("block_udp exempts loopback", "ip daddr 127.0.0.0/8 return" in udp_chain)
+
 print("[3] TunnelManager refuses to apply without a cgroup")
 t = TunnelManager(tor_pid=None)
 try:

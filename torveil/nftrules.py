@@ -27,6 +27,10 @@ Design notes (learned the hard way, all of these are load-bearing)
    silently leaking it.
 7. The optional strict/kill-switch chain must repeat the cgroup exemption,
    otherwise it drops Tor's own upstream traffic and the tunnel deadlocks.
+8. Tor carries TCP only.  Non-DNS **UDP** (QUIC/HTTP3, WireGuard, games) is
+   therefore *dropped* (`block_udp`) rather than allowed to escape with the
+   real IP — this is what makes it a true full tunnel, not a TCP-only one.
+   DNS was already redirected to loopback in `nat_output`, so it passes.
 """
 
 from __future__ import annotations
@@ -121,6 +125,23 @@ table inet {TABLE} {{
         ip6 daddr {{ ::1, fe80::/10, ff00::/8 }} return
 {strict_exempt}        # Tor's Transport is IPv4-only: drop the rest instead of leaking
         drop
+    }}
+
+    chain block_udp {{
+        # Tor cannot carry UDP (except its own resolver, which nat_output has
+        # already redirected to 127.0.0.1:<dns>).  Anything else — QUIC/HTTP3,
+        # WireGuard, game traffic — must **fail closed** instead of escaping
+        # directly with your real IP.  This is what makes it a real full
+        # tunnel rather than a TCP-only proxy.  Priority -50 runs after nat,
+        # so the redirected DNS is already loopback and passes below.
+        type filter hook output priority -50; policy accept;
+        meta nfproto != ipv4 return
+        meta l4proto != udp return
+        oif "lo" return
+        ip daddr 127.0.0.0/8 return
+        # keep the local network reachable (DHCP renew, mDNS, …)
+        ip daddr {{ {LAN_NETS} }} return
+{strict_exempt}        drop
     }}{strict}
 }}
 """
