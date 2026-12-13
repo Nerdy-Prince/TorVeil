@@ -32,6 +32,7 @@ run safety-guard    scratch/test_tunnel_safety.py
 run config-match    scratch/test_config_match.py
 run port-reuse      scratch/test_port_reuse.py
 run helper-protocol scratch/test_helperd.py
+run tunmode         scratch/test_tunmode.py
 
 echo "### Live Tor proofs (no root) ###"
 run selftest        -m torveil.selftest
@@ -46,6 +47,7 @@ echo "### Root proofs (ask for admin rights) ###"
 run supervisor      scratch/test_supervisor.py
 run lifecycle       scratch/test_lifecycle.py
 run tunnel          -m torveil.tunnelroundtrip
+run tun-full-tunnel -m torveil.tuntest
 
 echo
 echo "=== DONE — see scratch/last-*.out for details ==="

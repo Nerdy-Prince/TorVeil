@@ -159,8 +159,15 @@ def build_config(socks_port: Optional[int] = None,
                 {"process_name": ["tor"], "action": "route",
                  "outbound": "direct"},
                 {"protocol": "dns", "action": "hijack-dns"},
-                {"ip_is_private": True, "action": "route",
-                 "outbound": "direct"},
+                # Reach the local network directly — but list the RFC1918
+                # ranges *explicitly* rather than using ip_is_private, because
+                # ip_is_private also covers 198.18.0.0/15, which is where our
+                # fake-IP answers live; routing those direct would break every
+                # name lookup.
+                {"ip_cidr": ["10.0.0.0/8", "172.16.0.0/12",
+                              "192.168.0.0/16", "169.254.0.0/16",
+                              "224.0.0.0/4", "255.255.255.255/32"],
+                 "action": "route", "outbound": "direct"},
             ],
             "final": "tor",
             "auto_detect_interface": True,

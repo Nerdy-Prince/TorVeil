@@ -69,6 +69,18 @@ check("socks is TCP-only (no UDP leak)", socks.get("network") == "tcp")
 rules = cfg["route"]["rules"]
 check("sniff action", any(r.get("action") == "sniff" for r in rules))
 check("dns hijack", any(r.get("action") == "hijack-dns" for r in rules))
+# The fake-IP range must NOT be routed direct, or every lookup breaks.
+check("no ip_is_private (would swallow fake-IP)",
+      not any(r.get("ip_is_private") for r in rules))
+direct_cidrs = [c for r in rules if r.get("outbound") == "direct"
+                for c in r.get("ip_cidr", [])]
+check("fake-IP 198.19 not routed direct",
+      not any(c.startswith("198.19") or c.startswith("198.18")
+              for c in direct_cidrs))
+check("LAN still routed direct", "192.168.0.0/16" in direct_cidrs)
+check("Tor process exempt (loop prevention)",
+      any(r.get("process_name") == ["tor"] and r.get("outbound") == "direct"
+          for r in rules))
 
 print("[4] helperd exposes the tun_* commands")
 from torveil import helperd  # noqa: E402
