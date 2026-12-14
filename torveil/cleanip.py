@@ -639,6 +639,30 @@ WantedBy=default.target
         except (OSError, subprocess.SubprocessError):
             return ""
 
+    def status_line(self) -> str:
+        """A one-line human summary, e.g. for a panel/tray/launcher."""
+        st = self.status()
+        if not st["available"]:
+            return "clean-ip: aether not installed"
+        if not st["identity"]:
+            return "clean-ip: no WARP identity (run: cleanip register)"
+        if not st["running"]:
+            return "clean-ip: stopped"
+        ip = self.exit_ip_quick()
+        if not ip:
+            return "clean-ip: running (no exit yet)"
+        return f"clean-ip: {ip} via SOCKS 127.0.0.1:{self.socks_port}"
+
+    def exit_ip_quick(self, timeout: float = 10) -> str:
+        """The current exit IP through the egress (cheap, for status lines)."""
+        if not self._pid_alive(self._read_pid()):
+            return ""
+        p = subprocess.run(
+            ["curl", "-sS", "--max-time", str(int(timeout)), "-x",
+             f"socks5h://127.0.0.1:{self.socks_port}", "https://api.ipify.org"],
+            capture_output=True, text=True)
+        return (p.stdout or "").strip()
+
     def doctor(self, timeout: float = 15) -> dict:
         """A one-glance health card for the whole clean-IP setup."""
         st = self.status()
@@ -724,6 +748,7 @@ def _cli(argv=None) -> int:
     sub.add_parser("status")
     sub.add_parser("verify")
     sub.add_parser("doctor")
+    sub.add_parser("status-line")
     sub.add_parser("register")
     s.add_argument("--tor", action="store_true",
                    help="also expose a Tor SOCKS5 (aether's embedded Tor)")
@@ -766,6 +791,9 @@ def _cli(argv=None) -> int:
         d = m.doctor()
         print(json.dumps(d, indent=2))
         return 0 if d.get("verdict", "").startswith("CLEAN") else 1
+    if args.cmd == "status-line":
+        print(m.status_line())
+        return 0
     if args.cmd == "register":
         ok, msg = m.register()
         print(msg)
