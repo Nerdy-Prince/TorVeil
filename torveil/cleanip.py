@@ -484,6 +484,26 @@ class CleanIpManager:
         except ValueError:
             return None
 
+    def latency(self, timeout: float = 12) -> Optional[float]:
+        """Round-trip time (s) to a small Cloudflare endpoint through the exit.
+
+        A clean IP is only useful if it is also fast; this gives a
+        comparable number next to the fraud score.
+        """
+        if not self._pid_alive(self._read_pid()):
+            return None
+        p = subprocess.run(
+            ["curl", "-sS", "-o", "/dev/null", "-w", "%{time_total}",
+             "--max-time", str(int(timeout)), "-x",
+             f"socks5h://127.0.0.1:{self.socks_port}",
+             "https://1.1.1.1/cdn-cgi/trace"],
+            capture_output=True, text=True)
+        try:
+            v = float((p.stdout or "").strip())
+            return round(v, 2) if v > 0 else None
+        except ValueError:
+            return None
+
     def score(self, timeout: float = 20, settle: float = 30) -> dict:
         """Score this exit on the sites that actually wall people.
 
@@ -544,14 +564,16 @@ class CleanIpManager:
         except Exception:
             pass
         fraud = self._fraud_score(ip, timeout)
+        rtt = self.latency(timeout)
         return {
             "ok": True, "score": round(100 * got / total) if total else 0,
             "google": results.get("google", "?"), "ip": ip, "loc": loc,
             "colo": colo, "checks": results,
-            "fraud_score": fraud,
+            "fraud_score": fraud, "latency": rtt,
             "summary": (f"score {round(100*got/total) if total else 0}/100  "
                         f"exit {ip} ({loc}/{colo})  google={results.get('google','?')}"
-                        + (f"  fraud={fraud}" if fraud is not None else "")),
+                        + (f"  fraud={fraud}" if fraud is not None else "")
+                        + (f"  rtt={rtt}s" if rtt is not None else "")),
         }
 
     def find_cleanest(self, countries: list[str], tries: int = 2,
