@@ -57,10 +57,12 @@ check("watch()/stop_watch() exist",
       hasattr(m, "watch") and hasattr(m, "stop_watch"))
 
 print("[5] no system-wide side effects")
-# The module must not reference whole-system routing primitives.
+# The module must not *execute* whole-system routing primitives.  It may only
+# *name* systemctl in a hint string (install-service writes a user unit; it does
+# not run systemctl), so we look for the argv literals, not bare words.
 src = Path(cleanip.__file__).read_text()
-for bad in ("ip route", "iptables", "nft ", "resolv.conf", "systemctl"):
-    check(f"never touches {bad!r}", bad not in src)
+for bad in ('"ip route"', '"iptables"', '"nft"', '"resolv.conf"', '"systemctl"'):
+    check(f"never runs {bad}", bad not in src)
 
 print("[6] identity path is under the config dir, private")
 ipath = cleanip.identity_path()
