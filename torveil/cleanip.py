@@ -53,6 +53,9 @@ from . import config
 CLEAN_SOCKS_PORT = 9060
 CLEAN_HTTP_PORT = 9061
 
+# aether's optional Tor listener (``--tor``) exposes a Tor SOCKS5 on this port.
+CLEAN_TOR_PORT = 9062
+
 IDENTITY_NAME = "warp.toml"
 
 
@@ -227,7 +230,9 @@ class CleanIpManager:
     def start(self, *, exit_loc: str = "", upstream: str = "",
               transport: str = "h2", fragment: bool = True,
               noize: str = "", handshake_via: str = "",
-              nat64: str = "", extra: Optional[list[str]] = None,
+              nat64: str = "", tor: bool = False,
+              tor_port: int = CLEAN_TOR_PORT,
+              extra: Optional[list[str]] = None,
               wait: float = 75) -> tuple[bool, str]:
         """Launch the WARP exit and wait until SOCKS is answering.
 
@@ -283,6 +288,11 @@ class CleanIpManager:
             args += ["--handshake-via", handshake_via]
         if nat64 and supports("--nat64"):
             args += ["--nat64", nat64]
+        if tor:
+            # Built-in Tor: aether starts an embedded Tor and leaves a SOCKS5
+            # for it on tor_port, with Tor itself carried inside the tunnel.
+            args += ["--tor"]
+            self._tor_port = tor_port
         if upstream:
             args += ["--upstream", upstream]
         if extra:
@@ -663,6 +673,9 @@ def _cli(argv=None) -> int:
     sub.add_parser("status")
     sub.add_parser("verify")
     sub.add_parser("register")
+    s.add_argument("--tor", action="store_true",
+                   help="also expose a Tor SOCKS5 (aether's embedded Tor)")
+    s.add_argument("--tor-port", type=int, default=CLEAN_TOR_PORT)
     sub.add_parser("resume",
                    help="restart from saved settings (used at login)")
     inst = sub.add_parser("install-service",
@@ -682,7 +695,8 @@ def _cli(argv=None) -> int:
         ok, msg = m.start(exit_loc=args.exit_loc, upstream=args.upstream,
                           transport=args.transport, noize=args.noize,
                           fragment=not args.no_fragment,
-                          handshake_via=args.handshake_via, nat64=args.nat64)
+                          handshake_via=args.handshake_via, nat64=args.nat64,
+                          tor=args.tor, tor_port=args.tor_port)
         print(msg)
         return 0 if ok else 1
     if args.cmd == "stop":
