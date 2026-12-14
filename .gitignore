@@ -38,3 +38,10 @@ scratch/iso-debug/
 scratch/*/state/
 scratch/*/cfg/
 scratch/*/data/
+
+# Never commit a WARP identity, proxy creds, or control cookies
+warp.toml
+aether-masque.toml
+*-gool.toml
+*.pem
+control_auth_cookie
