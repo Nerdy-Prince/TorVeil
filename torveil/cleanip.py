@@ -624,6 +624,21 @@ WantedBy=default.target
                         + (f"  rtt={rtt}s" if rtt is not None else "")),
         }
 
+    def direct_ip(self, timeout: float = 12) -> str:
+        """The real public IP, *without* the clean-IP proxy (for a leak check)."""
+        import os as _os
+        env = {k: v for k, v in _os.environ.items()
+               if k.lower() not in ("http_proxy", "https_proxy", "all_proxy",
+                                    "no_proxy")}
+        try:
+            p = subprocess.run(
+                ["curl", "-sS", "--max-time", str(int(timeout)),
+                 "https://api.ipify.org"],
+                capture_output=True, text=True, env=env)
+            return (p.stdout or "").strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
     def doctor(self, timeout: float = 15) -> dict:
         """A one-glance health card for the whole clean-IP setup."""
         st = self.status()
@@ -649,9 +664,14 @@ WantedBy=default.target
         report["colo"] = v.get("colo", "")
         report["fraud_score"] = self._fraud_score(report["exit_ip"], timeout)
         report["latency"] = self.latency(timeout)
+        # Leak check: the clean-IP exit must differ from the real (direct) IP.
+        direct = self.direct_ip(timeout)
+        report["direct_ip"] = direct
+        report["no_leak"] = bool(direct) and direct != report["exit_ip"]
         g = report["google_http"]
         report["verdict"] = (
-            "CLEAN ✔" if g in ("200", "302") else
+            "CLEAN ✔" if g in ("200", "302") and report["no_leak"] else
+            "LEAK — exit equals real IP" if not report["no_leak"] else
             "DEGRADED — Google %s" % g if g else "NO EGRESS")
         return report
 
