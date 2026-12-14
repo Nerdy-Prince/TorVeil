@@ -356,24 +356,18 @@ class CleanIpManager:
         stop = self._watch_stop
 
         def _loop():
-            import socket
             dead_since = None
             while not stop.wait(interval):
                 if not self.load_settings().get("enabled"):
                     dead_since = None
                     continue
-                pid = self._read_pid()
-                alive = self._pid_alive(pid)
-                # "Carrying" = the SOCKS port accepts a connection quickly.
-                carried = False
-                if alive:
-                    try:
-                        with socket.create_connection(
-                                ("127.0.0.1", self.socks_port), 1.5):
-                            carried = True
-                    except OSError:
-                        carried = False
-                if alive and carried:
+                # "Healthy" means the exit actually *carries* traffic, not just
+                # that its port is open: aether opens the SOCKS port even before
+                # (and without) a working tunnel, so a port check alone would
+                # never notice a black-holed exit.  A real request is the only
+                # honest test.
+                carried = self._http("https://1.1.1.1/cdn-cgi/trace", 15) == "200"
+                if carried:
                     dead_since = None
                     continue
                 if dead_since is None:
