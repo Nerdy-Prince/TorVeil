@@ -348,21 +348,26 @@ class MainWindow(Adw.ApplicationWindow):
                     GLib.idle_add(self._cleanip_done, False, msg)
                     return
                 # Ride inside the VPN if we can see one: WARP direct is flaky on
-                # a filtered link, through the VPN it is stable.
-                up = ""
-                try:
-                    import socket as _s
-                    with _s.create_connection(("127.0.0.1", 10810), 0.6):
-                        up = "socks5://127.0.0.1:10810"
-                except OSError:
-                    up = ""
-                ok, msg = mgr.start(upstream=up)
+                # a filtered link, through the VPN it is stable.  Respect a
+                # saved exit country too, so the GUI agrees with the CLI.
+                saved = mgr.load_settings()
+                up = saved.get("upstream", "") or mgr.auto_upstream()
+                ok, msg = mgr.start(exit_loc=saved.get("exit_loc", ""),
+                                    upstream=up)
                 if ok:
                     v = mgr.verify()
                     msg = v.get("summary", msg)
                     mgr.watch(on_event=lambda s: self._log_idle(f"[clean-ip] {s}"))
                 else:
-                    mgr.save_settings(enabled=False)
+                    # A pinned country WARP cannot serve here: retry auto.
+                    if saved.get("exit_loc"):
+                        ok, msg = mgr.start(exit_loc="", upstream=up)
+                        if ok:
+                            v = mgr.verify()
+                            msg = v.get("summary", msg) + " (auto exit)"
+                            mgr.watch(on_event=lambda s: self._log_idle(f"[clean-ip] {s}"))
+                    if not ok:
+                        mgr.save_settings(enabled=False)
             else:
                 ok, msg = mgr.stop()
                 mgr.stop_watch()
