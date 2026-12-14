@@ -174,16 +174,27 @@ class CleanIpManager:
 
     # -- identity -----------------------------------------------------------
     def has_identity(self) -> bool:
-        return identity_path().is_file()
+        """True if a usable WARP identity file exists (non-empty)."""
+        p = identity_path()
+        try:
+            return p.is_file() and p.stat().st_size > 0
+        except OSError:
+            return False
 
     def register(self, timeout: float = 120) -> tuple[bool, str]:
         """Create a fresh WARP identity if we do not have one yet.
 
         ``aether --register masque`` enrols a *dedicated* WARP device and saves
-        it; it needs the internet once.  An existing identity is never replaced.
+        it; it needs the internet once.  An existing **non-empty** identity is
+        never replaced; a missing or zero-byte one (a failed earlier write) is
+        treated as absent and re-created.
         """
         if self.has_identity():
             return True, "WARP identity already present."
+        try:
+            identity_path().unlink()
+        except OSError:
+            pass
         exe = binary()
         if not exe:
             return False, "aether (Cloudflare WARP client) is not available."
