@@ -624,6 +624,37 @@ WantedBy=default.target
                         + (f"  rtt={rtt}s" if rtt is not None else "")),
         }
 
+    def doctor(self, timeout: float = 15) -> dict:
+        """A one-glance health card for the whole clean-IP setup."""
+        st = self.status()
+        report = {
+            "aether": binary(),
+            "available": st["available"],
+            "identity": st["identity"],
+            "running": st["running"],
+            "socks": f"127.0.0.1:{self.socks_port}",
+            "http": f"127.0.0.1:{self.http_port}",
+            "settings": self.load_settings(),
+            "exit_ip": "", "exit_loc": "", "colo": "",
+            "google_http": "", "fraud_score": None, "latency": None,
+            "verdict": "NOT RUNNING",
+        }
+        if not st["running"]:
+            return report
+        v = self.verify(timeout=timeout)
+        report.update({k: v.get(k, report[k]) for k in
+                       ("exit_ip", "google_http")})
+        report["exit_ip"] = v.get("ip", "")
+        report["exit_loc"] = v.get("loc", "")
+        report["colo"] = v.get("colo", "")
+        report["fraud_score"] = self._fraud_score(report["exit_ip"], timeout)
+        report["latency"] = self.latency(timeout)
+        g = report["google_http"]
+        report["verdict"] = (
+            "CLEAN ✔" if g in ("200", "302") else
+            "DEGRADED — Google %s" % g if g else "NO EGRESS")
+        return report
+
     def find_cleanest(self, countries: list[str], tries: int = 2,
                       upstream: str = "", wait: float = 75) -> dict:
         """Rotate the exit across *countries* and keep the best-scoring one.
@@ -672,6 +703,7 @@ def _cli(argv=None) -> int:
     sub.add_parser("stop")
     sub.add_parser("status")
     sub.add_parser("verify")
+    sub.add_parser("doctor")
     sub.add_parser("register")
     s.add_argument("--tor", action="store_true",
                    help="also expose a Tor SOCKS5 (aether's embedded Tor)")
@@ -710,6 +742,10 @@ def _cli(argv=None) -> int:
         v = m.verify()
         print(json.dumps(v, indent=2))
         return 0 if v.get("ok") else 1
+    if args.cmd == "doctor":
+        d = m.doctor()
+        print(json.dumps(d, indent=2))
+        return 0 if d.get("verdict", "").startswith("CLEAN") else 1
     if args.cmd == "register":
         ok, msg = m.register()
         print(msg)
