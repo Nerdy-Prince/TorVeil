@@ -82,6 +82,31 @@ def available() -> bool:
     return binary() is not None
 
 
+_SUPPORTED_CACHE: Optional[str] = None
+
+
+def supported_flags() -> str:
+    """The ``aether help`` text (cached), used to gate version-specific flags."""
+    global _SUPPORTED_CACHE
+    if _SUPPORTED_CACHE is None:
+        exe = binary()
+        text = ""
+        if exe:
+            try:
+                p = subprocess.run([exe, "help"], capture_output=True,
+                                   text=True, timeout=15)
+                text = (p.stdout or "") + (p.stderr or "")
+            except (OSError, subprocess.SubprocessError):
+                text = ""
+        _SUPPORTED_CACHE = text
+    return _SUPPORTED_CACHE
+
+
+def supports(flag: str) -> bool:
+    """True if the installed aether knows *flag* (older builds lack some)."""
+    return flag in supported_flags()
+
+
 def identity_path() -> Path:
     return config.CONFIG_DIR / IDENTITY_NAME
 
@@ -114,6 +139,7 @@ class CleanIpManager:
         default = {
             "enabled": False, "exit_loc": "", "upstream": "",
             "transport": "h2", "fragment": True, "noize": "",
+            "handshake_via": "", "nat64": "",
         }
         try:
             data = json.loads(self._settings_path().read_text())
@@ -200,15 +226,21 @@ class CleanIpManager:
 
     def start(self, *, exit_loc: str = "", upstream: str = "",
               transport: str = "h2", fragment: bool = True,
-              noize: str = "", extra: Optional[list[str]] = None,
+              noize: str = "", handshake_via: str = "",
+              nat64: str = "", extra: Optional[list[str]] = None,
               wait: float = 75) -> tuple[bool, str]:
         """Launch the WARP exit and wait until SOCKS is answering.
 
-        ``exit_loc``   e.g. ``"DE,FR"`` to require one of those countries
-                       (``--exit-loc``); empty = WARP decides.
-        ``upstream``   e.g. ``"socks5://127.0.0.1:10810"`` to dial through an
-                       existing proxy (Arman), which makes WARP far more robust
-                       on a filtered link.
+        ``exit_loc``     e.g. ``"DE,FR"`` to require one of those countries
+                         (``--exit-loc``); empty = WARP decides.  Accepts a
+                         negated form like ``"!IR"`` too.
+        ``upstream``     e.g. ``"socks5://127.0.0.1:10810"`` to dial through an
+                         existing proxy (Arman), which makes WARP far more
+                         robust on a filtered link.
+        ``handshake_via`` a country/helper to run the initial handshake through
+                         (``--handshake-via``) for a foreign exit at full speed.
+        ``nat64``        force the gool exit country via a public NAT64
+                         (``--nat64``), e.g. ``"GB"``.
         """
         exe = binary()
         if not exe:
@@ -227,7 +259,8 @@ class CleanIpManager:
             upstream = self.auto_upstream()
         self.save_settings(enabled=True, exit_loc=exit_loc,
                            upstream=upstream, transport=transport,
-                           fragment=fragment, noize=noize)
+                           fragment=fragment, noize=noize,
+                           handshake_via=handshake_via, nat64=nat64)
 
         config.ensure_dirs()
         args = [exe, "--masque", "--bind", f"127.0.0.1:{self.socks_port}",
@@ -246,6 +279,10 @@ class CleanIpManager:
             args += ["--noize", noize]
         if exit_loc:
             args += ["--exit-loc", exit_loc]
+        if handshake_via and supports("--handshake-via"):
+            args += ["--handshake-via", handshake_via]
+        if nat64 and supports("--nat64"):
+            args += ["--nat64", nat64]
         if upstream:
             args += ["--upstream", upstream]
         if extra:
@@ -351,7 +388,9 @@ class CleanIpManager:
                                      upstream=s.get("upstream", ""),
                                      transport=s.get("transport", "h2"),
                                      fragment=s.get("fragment", True),
-                                     noize=s.get("noize", ""))
+                                     noize=s.get("noize", ""),
+                                     handshake_via=s.get("handshake_via", ""),
+                                     nat64=s.get("nat64", ""))
                 if on_event:
                     try:
                         on_event(f"clean-ip watchdog: {'restarted' if ok else 'restart failed'} ({msg})")
@@ -518,6 +557,8 @@ def _cli(argv=None) -> int:
     s.add_argument("--transport", default="h2", choices=["h2", "h3"])
     s.add_argument("--noize", default="")
     s.add_argument("--no-fragment", action="store_true")
+    s.add_argument("--handshake-via", default="")
+    s.add_argument("--nat64", default="")
     sub.add_parser("stop")
     sub.add_parser("status")
     sub.add_parser("verify")
@@ -536,7 +577,8 @@ def _cli(argv=None) -> int:
     if args.cmd == "start":
         ok, msg = m.start(exit_loc=args.exit_loc, upstream=args.upstream,
                           transport=args.transport, noize=args.noize,
-                          fragment=not args.no_fragment)
+                          fragment=not args.no_fragment,
+                          handshake_via=args.handshake_via, nat64=args.nat64)
         print(msg)
         return 0 if ok else 1
     if args.cmd == "stop":
@@ -563,7 +605,9 @@ def _cli(argv=None) -> int:
                           upstream=s.get("upstream", ""),
                           transport=s.get("transport", "h2"),
                           fragment=s.get("fragment", True),
-                          noize=s.get("noize", ""))
+                          noize=s.get("noize", ""),
+                          handshake_via=s.get("handshake_via", ""),
+                          nat64=s.get("nat64", ""))
         print(msg)
         return 0 if ok else 1
     if args.cmd == "watch":
