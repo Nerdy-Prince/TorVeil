@@ -183,7 +183,10 @@ class CleanIpManager:
         config.ensure_dirs()
         args = [exe, "--masque", "--bind", f"127.0.0.1:{self.socks_port}",
                 "--http-proxy", f"127.0.0.1:{self.http_port}",
-                "--masque-config", str(identity_path()), "--stats"]
+                "--masque-config", str(identity_path()), "--stats",
+                # Reuse the last working gateway on a drop instead of a full
+                # rescan: far steadier on a filtered link.
+                "--quick-reconnect"]
         if transport == "h2":
             args += ["--h2"]
         elif transport == "h3":
@@ -279,6 +282,100 @@ class CleanIpManager:
             f"{out.get('colo','?')}); Google HTTP {out.get('google_http','?')}")
         return out
 
+    # -- exit quality scoring ----------------------------------------------
+    def _http(self, url: str, timeout: float) -> str:
+        p = subprocess.run(
+            ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}",
+             "--max-time", str(int(timeout)), "-x",
+             f"socks5h://127.0.0.1:{self.socks_port}", url],
+            capture_output=True, text=True)
+        return (p.stdout or "").strip() or "000"
+
+    def score(self, timeout: float = 20) -> dict:
+        """Score this exit on the sites that actually wall people.
+
+        A "clean" exit answers Google (the strictest) and the common WAF-fronted
+        sites directly; a blocked one returns 403/429.  Returns a 0-100 score.
+        """
+        if not self._pid_alive(self._read_pid()):
+            return {"ok": False, "detail": "not running", "score": 0}
+        # (name, url, weight, ok_codes) — Google weighs most.
+        checks = [
+            ("google", "https://www.google.com/search?q=clean-ip", 5,
+             ("200", "302")),  # 302 = EU consent redirect, not a wall
+            ("google2", "https://www.google.com/gen_204", 2, ("204", "200")),
+            ("amazon", "https://www.amazon.com/", 2, ("200", "202")),
+            ("bing", "https://www.bing.com/", 2, ("200",)),
+            ("reddit", "https://www.reddit.com/", 1, ("200",)),
+            ("github", "https://github.com/", 1, ("200",)),
+            ("cloudflare", "https://1.1.1.1/cdn-cgi/trace", 1, ("200",)),
+            ("openai", "https://openai.com/", 1, ("200",)),
+            ("brave", "https://search.brave.com/", 1, ("200",)),
+            ("nytimes", "https://www.nytimes.com/", 1, ("200",)),
+        ]
+        results = {}
+        got = 0
+        total = 0
+        for name, url, w, ok in checks:
+            c = self._http(url, timeout)
+            results[name] = c
+            total += w
+            if c in ok:
+                got += w
+        trace = self._http("https://1.1.1.1/cdn-cgi/trace", timeout)
+        ip = loc = colo = ""
+        try:
+            t = subprocess.run(
+                ["curl", "-sS", "--max-time", str(int(timeout)), "-x",
+                 f"socks5h://127.0.0.1:{self.socks_port}",
+                 "https://1.1.1.1/cdn-cgi/trace"],
+                capture_output=True, text=True).stdout
+            for line in t.splitlines():
+                if line.startswith("ip="):
+                    ip = line[3:]
+                elif line.startswith("loc="):
+                    loc = line[3:]
+                elif line.startswith("colo="):
+                    colo = line[3:]
+        except Exception:
+            pass
+        return {
+            "ok": True, "score": round(100 * got / total) if total else 0,
+            "google": results.get("google", "?"), "ip": ip, "loc": loc,
+            "colo": colo, "checks": results,
+            "summary": (f"score {round(100*got/total) if total else 0}/100  "
+                        f"exit {ip} ({loc}/{colo})  google={results.get('google','?')}"),
+        }
+
+    def find_cleanest(self, countries: list[str], tries: int = 2,
+                      upstream: str = "", wait: float = 75) -> dict:
+        """Rotate the exit across *countries* and keep the best-scoring one.
+
+        WARP picks a gateway/colo per connection, so reconnecting can land a
+        cleaner address.  This restarts the egress, scores it, and returns the
+        best country to stay on (the egress is left running on it).
+        """
+        best: dict = {"score": -1}
+        best_cc = ""
+        for cc in (countries or [""]):
+            for _ in range(max(1, tries)):
+                self.stop()
+                ok, msg = self.start(exit_loc=cc, upstream=upstream, wait=wait)
+                if not ok:
+                    continue
+                s = self.score()
+                if s.get("ok") and s.get("score", 0) > best.get("score", -1):
+                    best = s
+                    best_cc = cc
+                # Leave it running on the best-scoring country we've seen so
+                # far is handled after the loop; during the loop we just probe.
+        # Ensure the best country is the one left running.
+        if best_cc or best.get("score", -1) >= 0:
+            self.stop()
+            self.start(exit_loc=best_cc, upstream=upstream, wait=wait)
+            best["country"] = best_cc
+        return best
+
 
 # --- CLI (``python3 -m torveil.cleanip ...``) -------------------------------
 
@@ -297,6 +394,11 @@ def _cli(argv=None) -> int:
     sub.add_parser("status")
     sub.add_parser("verify")
     sub.add_parser("register")
+    sc = sub.add_parser("score")
+    sc.add_argument("--countries", default="",
+                    help="comma-separated list to rotate across and pick the best")
+    sc.add_argument("--tries", type=int, default=2)
+    sc.add_argument("--upstream", default="")
     args = ap.parse_args(argv)
     m = CleanIpManager()
     if args.cmd == "start":
@@ -320,6 +422,15 @@ def _cli(argv=None) -> int:
         ok, msg = m.register()
         print(msg)
         return 0 if ok else 1
+    if args.cmd == "score":
+        ccs = [c.strip().upper() for c in args.countries.split(",") if c.strip()]
+        if ccs:
+            best = m.find_cleanest(ccs, tries=args.tries, upstream=args.upstream)
+            print(json.dumps(best, indent=2))
+            return 0 if best.get("score", -1) >= 0 else 1
+        s = m.score()
+        print(json.dumps(s, indent=2))
+        return 0 if s.get("ok") else 1
     return 1
 
 

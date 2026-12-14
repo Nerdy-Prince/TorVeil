@@ -1,0 +1,105 @@
+{
+  "log": {
+    "level": "info",
+    "timestamp": true,
+    "output": "/home/nerdy-prince/.gemini/antigravity/scratch/torveil/scratch/t2/state/logs/sing-box.log"
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "fakeip",
+        "tag": "fakeip",
+        "inet4_range": "198.19.0.0/15"
+      },
+      {
+        "type": "udp",
+        "tag": "dns-tor",
+        "server": "127.0.0.1",
+        "server_port": 5399,
+        "detour": "direct"
+      }
+    ],
+    "rules": [
+      {
+        "query_type": [
+          "AAAA"
+        ],
+        "action": "reject"
+      },
+      {
+        "query_type": [
+          "A"
+        ],
+        "server": "fakeip"
+      },
+      {
+        "server": "dns-tor"
+      }
+    ],
+    "final": "dns-tor"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "torveil0",
+      "address": [
+        "198.18.0.2/30"
+      ],
+      "mtu": 1500,
+      "auto_route": true,
+      "strict_route": false,
+      "stack": "gvisor",
+      "iproute2_table_index": 2027,
+      "iproute2_rule_index": 8000
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "socks",
+      "tag": "tor",
+      "server": "127.0.0.1",
+      "server_port": 9050,
+      "version": "5",
+      "network": "tcp"
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "process_name": [
+          "tor"
+        ],
+        "action": "route",
+        "outbound": "direct"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "ip_cidr": [
+          "10.0.0.0/8",
+          "172.16.0.0/12",
+          "192.168.0.0/16",
+          "169.254.0.0/16",
+          "224.0.0.0/4",
+          "255.255.255.255/32"
+        ],
+        "action": "route",
+        "outbound": "direct"
+      }
+    ],
+    "final": "tor",
+    "auto_detect_interface": true,
+    "default_domain_resolver": "dns-tor",
+    "find_process": true
+  }
+}
