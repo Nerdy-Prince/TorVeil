@@ -1068,6 +1068,57 @@ Key points:
 
 ---
 
+## 8. Clean-IP egress (Cloudflare WARP) — the cleanest exit
+
+### 8.1 Why
+
+Tor exit IPs are pre-flagged as a category (Cloudflare "are you human", Google
+`429`), and the VPN this app may sit behind hands out a **Fastly/Mozilla** exit
+that is itself flagged. The single most useful "trust" number is the
+Scamalytics fraud score; measured live on this machine:
+
+| exit | fraud score | Google |
+|---|---|---|
+| **Cloudflare WARP** | **9 / 100** | **200** |
+| Fastly/Mozilla (VPN default) | 49 / 100 | 200 (rate-limited) |
+| Tor (FR, ExcludeExitNodes) | high | 429 |
+
+WARP is a huge shared consumer network Cloudflare does not challenge the way it
+challenges Tor, so it passes Google — the cleanest exit the tooling can reach.
+
+### 8.2 How (no system tunnel, own port)
+
+The engine is **`aether`** ([CluvexStudio/Aether](https://github.com/CluvexStudio/Aether)),
+the same Cloudflare WARP MASQUE client Arman bundles. TorVeil drives it directly:
+
+```bash
+python3 -m torveil.cleanip register                  # self-register a WARP identity (no account)
+python3 -m torveil.cleanip start --exit-loc DE \      # SOCKS5 127.0.0.1:9060 / HTTP :9061
+        --upstream socks5://127.0.0.1:10810           # ride inside the VPN (robust here)
+python3 -m torveil.cleanip score                      # 0-100 clean score + fraud + rtt
+python3 -m torveil.cleanip verify                     # exit IP + Google status
+```
+
+* **Fail-closed**: if the upstream is down, aether still opens the SOCKS port
+  but never builds a tunnel — requests hang and **no real IP leaks**.
+* **Self-healing watchdog**: liveness is a real HTTP request (not a port probe),
+  so a black-holed exit is restarted; verified SIGKILL → recovered in ~16 s.
+* **Login persistence**: `cleanip install-service` writes
+  `~/.config/systemd/user/torveil-cleanip.service` (runs `resume`+`watch`;
+  no root, no system routing).
+* **Country reality**: from this vantage WARP only serves the **DE (MUC)** colo;
+  other `--exit-loc` values are rejected and loop, so auto/DE is used and the
+  watchdog falls back to auto if a pinned country cannot be served.
+* **Pluggable transports + optional Tor**: the release ships Pluggable
+  Transports, and `--tor` runs an embedded Tor inside the tunnel (SOCKS on
+  `9062`). Bonus, not the clean-IP answer (Tor exits are flagged too).
+
+Worked modes on this link: **MASQUE/H2 + `--fragment` + `--upstream`**.
+Rejected (recorded, not retried): direct WARP (h2 stalls ~30 s), `--mim`
+(inner edge never serves from inside the tunnel), `--h3` (UDP throttled).
+
+---
+
 ## Appendix A — copy-paste production nftables set (Mode B, cgroup-selected)
 
 ```nft
