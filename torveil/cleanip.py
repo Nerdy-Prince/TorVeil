@@ -391,6 +391,17 @@ class CleanIpManager:
                                      noize=s.get("noize", ""),
                                      handshake_via=s.get("handshake_via", ""),
                                      nat64=s.get("nat64", ""))
+                # A pinned country WARP cannot serve on this vantage (e.g. US
+                # here) makes the client loop on "exit location ... rejected".
+                # Fall back to auto (let WARP choose) after a failed restart.
+                if not ok and s.get("exit_loc"):
+                    ok, msg = self.start(exit_loc="",
+                                         upstream=s.get("upstream", ""),
+                                         transport=s.get("transport", "h2"),
+                                         fragment=s.get("fragment", True),
+                                         noize=s.get("noize", ""))
+                    if ok:
+                        msg += " (fell back to auto exit)"
                 if on_event:
                     try:
                         on_event(f"clean-ip watchdog: {'restarted' if ok else 'restart failed'} ({msg})")
