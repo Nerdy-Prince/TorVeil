@@ -447,6 +447,32 @@ class CleanIpManager:
             capture_output=True, text=True)
         return (p.stdout or "").strip() or "000"
 
+    def _fraud_score(self, ip: str, timeout: float) -> Optional[int]:
+        """Scamalytics fraud score (0 = pristine, 100 = worst) for *ip*.
+
+        This single number is the best proxy for "will sites trust this IP":
+        the WARP exit scores ~9, the VPN's Fastly exit ~100, Tor high.  Read via
+        the exit itself; returns None if the page is unavailable.
+        """
+        if not ip:
+            return None
+        p = subprocess.run(
+            ["curl", "-sS", "--max-time", str(int(timeout)), "-A",
+             "Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0",
+             "-x", f"socks5h://127.0.0.1:{self.socks_port}",
+             f"https://scamalytics.com/ip/{ip}"],
+            capture_output=True, text=True)
+        text = p.stdout or ""
+        import re
+        m = re.search(r'Fraud Score[^0-9]{0,80}?(\d{1,3})', text) or \
+            re.search(r'"score"\s*:\s*"?(\d{1,3})"?', text)
+        if not m:
+            return None
+        try:
+            return max(0, min(100, int(m.group(1))))
+        except ValueError:
+            return None
+
     def score(self, timeout: float = 20, settle: float = 30) -> dict:
         """Score this exit on the sites that actually wall people.
 
@@ -506,12 +532,15 @@ class CleanIpManager:
                     colo = line[3:]
         except Exception:
             pass
+        fraud = self._fraud_score(ip, timeout)
         return {
             "ok": True, "score": round(100 * got / total) if total else 0,
             "google": results.get("google", "?"), "ip": ip, "loc": loc,
             "colo": colo, "checks": results,
+            "fraud_score": fraud,
             "summary": (f"score {round(100*got/total) if total else 0}/100  "
-                        f"exit {ip} ({loc}/{colo})  google={results.get('google','?')}"),
+                        f"exit {ip} ({loc}/{colo})  google={results.get('google','?')}"
+                        + (f"  fraud={fraud}" if fraud is not None else "")),
         }
 
     def find_cleanest(self, countries: list[str], tries: int = 2,
