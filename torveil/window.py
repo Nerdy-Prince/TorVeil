@@ -53,6 +53,19 @@ class MainWindow(Adw.ApplicationWindow):
         if os.environ.get("TORVEIL_AUTOCONNECT") == "1":
             GLib.timeout_add(700, self._auto_connect)
 
+        # Bring the clean-IP egress back up if the user left it on, and keep it
+        # self-healing for the whole session.
+        GLib.timeout_add(900, self._cleanip_resume)
+
+    def _cleanip_resume(self):
+        try:
+            s = cleanip.CleanIpManager().load_settings()
+            if s.get("enabled"):
+                self.cleanip_switch.set_active(True)
+        except Exception:
+            pass
+        return False
+
     def _auto_connect(self):
         self.ctrl.connect()
         return False
@@ -347,8 +360,12 @@ class MainWindow(Adw.ApplicationWindow):
                 if ok:
                     v = mgr.verify()
                     msg = v.get("summary", msg)
+                    mgr.watch(on_event=lambda s: self._log_idle(f"[clean-ip] {s}"))
+                else:
+                    mgr.save_settings(enabled=False)
             else:
                 ok, msg = mgr.stop()
+                mgr.stop_watch()
             GLib.idle_add(self._cleanip_done, ok, msg)
 
         threading.Thread(target=work, daemon=True).start()

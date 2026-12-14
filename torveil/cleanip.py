@@ -36,10 +36,12 @@ Layout
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -101,6 +103,45 @@ class CleanIpManager:
                  http_port: int = CLEAN_HTTP_PORT):
         self.socks_port = socks_port
         self.http_port = http_port
+        self._watch_stop: Optional["threading.Event"] = None
+        self._watch_thread = None
+
+    # -- persisted settings --------------------------------------------------
+    def _settings_path(self) -> Path:
+        return config.STATE_DIR / "cleanip.json"
+
+    def load_settings(self) -> dict:
+        default = {
+            "enabled": False, "exit_loc": "", "upstream": "",
+            "transport": "h2", "fragment": True, "noize": "",
+        }
+        try:
+            data = json.loads(self._settings_path().read_text())
+            return {**default, **data}
+        except (OSError, ValueError):
+            return default
+
+    def save_settings(self, **kw) -> None:
+        data = self.load_settings()
+        data.update({k: v for k, v in kw.items() if v is not None})
+        config.ensure_dirs()
+        try:
+            tmp = self._settings_path().with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, indent=2))
+            os.replace(tmp, self._settings_path())
+        except OSError:
+            pass
+
+    def auto_upstream(self) -> str:
+        """Auto-detect the VPN proxy to ride inside, if one is listening."""
+        import socket
+        for port in (10810, 1080, 8080):
+            try:
+                with socket.create_connection(("127.0.0.1", port), 0.5):
+                    return f"socks5://127.0.0.1:{port}"
+            except OSError:
+                continue
+        return ""
 
     # -- identity -----------------------------------------------------------
     def has_identity(self) -> bool:
@@ -180,6 +221,14 @@ class CleanIpManager:
             if not ok:
                 return False, msg
 
+        # Ride inside the VPN automatically when one is listening and the caller
+        # did not pin an upstream: WARP direct is flaky on a filtered link.
+        if not upstream:
+            upstream = self.auto_upstream()
+        self.save_settings(enabled=True, exit_loc=exit_loc,
+                           upstream=upstream, transport=transport,
+                           fragment=fragment, noize=noize)
+
         config.ensure_dirs()
         args = [exe, "--masque", "--bind", f"127.0.0.1:{self.socks_port}",
                 "--http-proxy", f"127.0.0.1:{self.http_port}",
@@ -234,6 +283,7 @@ class CleanIpManager:
                 pid_path().unlink()
             except OSError:
                 pass
+            self.save_settings(enabled=False)
             return True, "Clean-IP egress was not running."
         try:
             os.kill(pid, signal.SIGTERM)
@@ -249,7 +299,74 @@ class CleanIpManager:
             pid_path().unlink()
         except OSError:
             pass
+        self.save_settings(enabled=False)
         return True, "Clean-IP egress stopped."
+
+    # -- self-healing watchdog ----------------------------------------------
+    def watch(self, interval: float = 20.0,
+              on_event: Optional[callable] = None):
+        """Keep the egress alive: restart it if aether dies or stops carrying.
+
+        WARP tunnels drop on a filtered link; without this the user silently
+        loses the clean exit.  Started automatically by the GUI; nothing is
+        system-wide.  Set TORVEIL_NO_CLEANIP_WATCH=1 to disable.
+        """
+        if os.environ.get("TORVEIL_NO_CLEANIP_WATCH") == "1":
+            return
+        if self._watch_thread is not None and self._watch_thread.is_alive():
+            return
+        self._watch_stop = threading.Event()
+        stop = self._watch_stop
+
+        def _loop():
+            import socket
+            dead_since = None
+            while not stop.wait(interval):
+                if not self.load_settings().get("enabled"):
+                    dead_since = None
+                    continue
+                pid = self._read_pid()
+                alive = self._pid_alive(pid)
+                # "Carrying" = the SOCKS port accepts a connection quickly.
+                carried = False
+                if alive:
+                    try:
+                        with socket.create_connection(
+                                ("127.0.0.1", self.socks_port), 1.5):
+                            carried = True
+                    except OSError:
+                        carried = False
+                if alive and carried:
+                    dead_since = None
+                    continue
+                if dead_since is None:
+                    dead_since = time.time()
+                    continue
+                # Give it ~2 intervals to recover on its own, then restart.
+                if time.time() - dead_since < interval * 2:
+                    continue
+                s = self.load_settings()
+                self.stop()
+                ok, msg = self.start(exit_loc=s.get("exit_loc", ""),
+                                     upstream=s.get("upstream", ""),
+                                     transport=s.get("transport", "h2"),
+                                     fragment=s.get("fragment", True),
+                                     noize=s.get("noize", ""))
+                if on_event:
+                    try:
+                        on_event(f"clean-ip watchdog: {'restarted' if ok else 'restart failed'} ({msg})")
+                    except Exception:
+                        pass
+                dead_since = None
+
+        self._watch_thread = threading.Thread(target=_loop, daemon=True,
+                                              name="cleanip-watch")
+        self._watch_thread.start()
+
+    def stop_watch(self):
+        if self._watch_stop is not None:
+            self._watch_stop.set()
+        self._watch_thread = None
 
     # -- verification -------------------------------------------------------
     def verify(self, timeout: float = 30) -> dict:
@@ -405,6 +522,10 @@ def _cli(argv=None) -> int:
     sub.add_parser("status")
     sub.add_parser("verify")
     sub.add_parser("register")
+    sub.add_parser("resume",
+                   help="restart from saved settings (used at login)")
+    w = sub.add_parser("watch", help="run until stopped, self-healing")
+    w.add_argument("--interval", type=float, default=20.0)
     sc = sub.add_parser("score")
     sc.add_argument("--countries", default="",
                     help="comma-separated list to rotate across and pick the best")
@@ -433,6 +554,27 @@ def _cli(argv=None) -> int:
         ok, msg = m.register()
         print(msg)
         return 0 if ok else 1
+    if args.cmd == "resume":
+        s = m.load_settings()
+        if not s.get("enabled"):
+            print("clean-ip egress is not enabled in saved settings")
+            return 0
+        ok, msg = m.start(exit_loc=s.get("exit_loc", ""),
+                          upstream=s.get("upstream", ""),
+                          transport=s.get("transport", "h2"),
+                          fragment=s.get("fragment", True),
+                          noize=s.get("noize", ""))
+        print(msg)
+        return 0 if ok else 1
+    if args.cmd == "watch":
+        m.watch(interval=args.interval, on_event=lambda s: print(s, flush=True))
+        print("watching; Ctrl-C to stop", flush=True)
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            pass
+        return 0
     if args.cmd == "score":
         ccs = [c.strip().upper() for c in args.countries.split(",") if c.strip()]
         if ccs:
