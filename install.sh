@@ -114,23 +114,40 @@ fi
 # -----------------------------------------------------------------------------
 # 2c) Clean-IP egress: vendored aether (Cloudflare WARP client).
 # -----------------------------------------------------------------------------
-# A Cloudflare WARP exit is a far cleaner IP than Tor (it passes Google). It runs
-# on TorVeil's own port and never touches system routing. Unlike sing-box, aether
-# has no upstream release we can download, so TorVeil either reuses a copy that
-# is already on the machine (e.g. bundled with Arman VPN) or the user drops one
-# into vendor/aether/. This step just reports what it found.
-AETHER=""
-for cand in "$ROOT/vendor/aether/aether" \
-            "$HOME/Public/apps/arman-vpn/core/aether" \
-            "/opt/arman-vpn/core/aether"; do
-    [ -x "$cand" ] && AETHER="$cand" && break
-done
-if [ -n "$AETHER" ]; then
-    if [ "$AETHER" = "$ROOT/vendor/aether/aether" ]; then
-        c_ok "Clean-IP WARP client (aether) present."
-    else
-        c_ok "Clean-IP WARP client found at $AETHER (reused from Arman VPN)."
+# A Cloudflare WARP exit is a far cleaner IP than Tor (it passes Google; the
+# VPN's own Fastly exit scores 100/100 on fraud, WARP scores ~9).  It runs on
+# TorVeil's own port and never touches system routing.  We fetch the matching
+# upstream release when possible, and also reuse a copy already on the machine
+# (e.g. bundled with Arman VPN).
+AETHER="$ROOT/vendor/aether/aether"
+AETHER_VER="2.5.0"
+if [ ! -x "$AETHER" ]; then
+    c_info "Fetching aether (Clean-IP WARP client, ~25 MB)…"
+    TMP="$(mktemp -d)"
+    A_URL="https://github.com/CluvexStudio/Aether/releases/download/v${AETHER_VER}/aether-linux-x86_64.tar.gz"
+    if command -v curl >/dev/null 2>&1 \
+       && curl -fsSL --max-time 300 -o "$TMP/aether.tgz" "$A_URL"; then
+        tar -xzf "$TMP/aether.tgz" -C "$TMP" 2>/dev/null
+        SRC_BIN="$(find "$TMP" -type f -name aether | head -1)"
+        if [ -n "$SRC_BIN" ]; then
+            mkdir -p "$ROOT/vendor/aether"
+            cp "$SRC_BIN" "$AETHER" && chmod +x "$AETHER"
+            sha256sum "$AETHER" > "$ROOT/vendor/aether/SHA256SUMS"
+            # The release also ships pluggable transports; keep them alongside.
+            SRC_PT="$(find "$TMP" -type d -name pt | head -1)"
+            [ -n "$SRC_PT" ] && cp -r "$SRC_PT" "$ROOT/vendor/aether/" 2>/dev/null
+        fi
     fi
+    rm -rf "$TMP"
+fi
+if [ ! -x "$AETHER" ]; then
+    for cand in "$HOME/Public/apps/arman-vpn/core/aether" \
+                "/opt/arman-vpn/core/aether"; do
+        [ -x "$cand" ] && AETHER="$cand" && break
+    done
+fi
+if [ -x "$AETHER" ]; then
+    c_ok "Clean-IP WARP client present ($("$AETHER" --version 2>/dev/null | head -1))."
 else
     c_warn "aether (Cloudflare WARP client) not found — the Clean IP egress"
     c_warn "  will be disabled. Put a copy at vendor/aether/aether to enable it."
