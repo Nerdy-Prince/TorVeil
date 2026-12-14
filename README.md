@@ -449,3 +449,12 @@ rulesets, the Tor control protocol, cgroup-v2 loop prevention, and how
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+### Keep the clean IP after reboot
+
+The egress can persist as a **systemd user service** (no root, no system routing):
+
+```bash
+python3 -m torveil.cleanip install-service --upstream socks5://127.0.0.1:10810
+systemctl --user enable --now torveil-cleanip
+```

@@ -418,6 +418,50 @@ class CleanIpManager:
             self._watch_stop.set()
         self._watch_thread = None
 
+    # -- login persistence --------------------------------------------------
+    def install_user_service(self, upstream: str = "") -> tuple[bool, str]:
+        """Install a systemd **user** service that keeps the egress alive.
+
+        The unit re-runs ``cleanip resume`` and ``cleanip watch`` at login, so
+        the clean IP is simply there after a reboot — still no root and no
+        system-wide routing.  Returns ``(ok, message)``.
+        """
+        import sys
+        unit_dir = Path.home() / ".config" / "systemd" / "user"
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        proj = str(config.PROJECT_ROOT)
+        unit = f"""[Unit]
+Description=TorVeil Clean-IP egress (Cloudflare WARP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=PYTHONPATH={proj}
+ExecStartPre=-{sys.executable} -m torveil.cleanip start{('' if not upstream else ' --upstream ' + upstream)}
+ExecStart={sys.executable} -m torveil.cleanip watch --interval 20
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+"""
+        path = unit_dir / "torveil-cleanip.service"
+        try:
+            path.write_text(unit)
+        except OSError as e:
+            return False, f"could not write {path}: {e}"
+        return True, (f"installed {path}; enable with: "
+                      "systemctl --user enable --now torveil-cleanip")
+
+    def remove_user_service(self) -> tuple[bool, str]:
+        path = Path.home() / ".config" / "systemd" / "user" / "torveil-cleanip.service"
+        try:
+            path.unlink()
+            return True, f"removed {path}"
+        except OSError:
+            return True, "no user service installed"
+
     # -- verification -------------------------------------------------------
     def verify(self, timeout: float = 30) -> dict:
         """Confirm the exit IP and whether Google answers (the point of it)."""
@@ -627,6 +671,10 @@ def _cli(argv=None) -> int:
     sub.add_parser("register")
     sub.add_parser("resume",
                    help="restart from saved settings (used at login)")
+    inst = sub.add_parser("install-service",
+                          help="install a systemd --user service to keep it on")
+    inst.add_argument("--upstream", default="")
+    sub.add_parser("remove-service")
     w = sub.add_parser("watch", help="run until stopped, self-healing")
     w.add_argument("--interval", type=float, default=20.0)
     sc = sub.add_parser("score")
@@ -670,6 +718,14 @@ def _cli(argv=None) -> int:
                           noize=s.get("noize", ""),
                           handshake_via=s.get("handshake_via", ""),
                           nat64=s.get("nat64", ""))
+        print(msg)
+        return 0 if ok else 1
+    if args.cmd == "install-service":
+        ok, msg = m.install_user_service(upstream=args.upstream)
+        print(msg)
+        return 0 if ok else 1
+    if args.cmd == "remove-service":
+        ok, msg = m.remove_user_service()
         print(msg)
         return 0 if ok else 1
     if args.cmd == "watch":
