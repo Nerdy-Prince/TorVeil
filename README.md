@@ -103,6 +103,11 @@ python3 -m torveil.cleanip verify      # prints the exit IP + whether Google ans
 Then point a browser profile or an app at `socks5h://127.0.0.1:9060` (or
 `http://127.0.0.1:9061`). Nothing else on the machine is affected.
 
+The egress is **self-healing**: a watchdog restarts it (from its saved settings)
+if the tunnel drops, and it comes back automatically on the next launch. Use
+`python3 -m torveil.cleanip score` to grade the current exit, or
+`... score --countries DE,NL,FR` to rotate and keep the cleanest.
+
 | site | Tor exit | Fastly/Mozilla exit | **WARP exit** |
 |---|---|---|---|
 | Google search | 429 | 429 / challenge | **200** |
