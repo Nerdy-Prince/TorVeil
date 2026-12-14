@@ -24,7 +24,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
-from . import brand, config
+from . import brand, config, cleanip
 from .controller import Controller, Mode, Snapshot, State
 from .widgets import MetricCard, StatusOrb
 
@@ -224,6 +224,9 @@ class MainWindow(Adw.ApplicationWindow):
         # mode switch
         root.append(self._build_mode_switch())
 
+        # Clean-IP egress (standalone Cloudflare WARP on its own port).
+        root.append(self._build_cleanip_box())
+
         # Explicit, always-available admin control.  The launch prompt is
         # automatic, but this guarantees a manual path if it is ever missed.
         self.admin_btn = Gtk.Button()
@@ -277,6 +280,85 @@ class MainWindow(Adw.ApplicationWindow):
         stack.set_vexpand(True)
         root.append(stack)
         return root
+
+    def _build_cleanip_box(self) -> Gtk.Widget:
+        """Clean-IP egress: a standalone Cloudflare WARP exit on its own port.
+
+        Google, Cloudflare and many WAFs pre-flag Tor *and* datacenter VPN
+        exits, so they show "are you human".  Cloudflare WARP is a materially
+        cleaner egress and passes Google.  This runs the WARP client on
+        TorVeil's own port (9060), independent of the transparent tunnel and of
+        whatever VPN the system already uses, so a specific app — or a browser
+        profile — can be pointed at it without routing the whole system.
+        """
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card.add_css_class("tv-card")
+
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        title = Gtk.Label(label="Clean IP (Cloudflare WARP)")
+        title.add_css_class("tv-card-title")
+        title.set_xalign(0)
+        title.set_hexpand(True)
+        head.append(title)
+        self.cleanip_switch = Gtk.Switch()
+        self.cleanip_switch.set_valign(Gtk.Align.CENTER)
+        self.cleanip_switch.set_tooltip_text(
+            "Route apps through a Cloudflare WARP exit on its own port — a "
+            "much cleaner IP than Tor (Google stops blocking). Nothing is "
+            "system-wide: point a browser/app at the port below.")
+        head.append(self.cleanip_switch)
+        card.append(head)
+
+        self.cleanip_status = Gtk.Label(
+            label=f"SOCKS5 127.0.0.1:{cleanip.CLEAN_SOCKS_PORT}  ·  "
+                  f"HTTP 127.0.0.1:{cleanip.CLEAN_HTTP_PORT}")
+        self.cleanip_status.add_css_class("tv-subtle")
+        self.cleanip_status.set_xalign(0)
+        self.cleanip_status.set_selectable(True)
+        card.append(self.cleanip_status)
+
+        self.cleanip_switch.connect("notify::active", self._cleanip_toggled)
+        if not cleanip.available():
+            self.cleanip_switch.set_sensitive(False)
+            self.cleanip_status.set_text(
+                "WARP client (aether) not found on this system.")
+        return card
+
+    def _cleanip_toggled(self, sw, _p):
+        active = sw.get_active()
+
+        def work():
+            mgr = cleanip.CleanIpManager()
+            if active:
+                ok, msg = mgr.register()
+                if not ok and "already" not in msg.lower():
+                    GLib.idle_add(self._cleanip_done, False, msg)
+                    return
+                # Ride inside the VPN if we can see one: WARP direct is flaky on
+                # a filtered link, through the VPN it is stable.
+                up = ""
+                try:
+                    import socket as _s
+                    with _s.create_connection(("127.0.0.1", 10810), 0.6):
+                        up = "socks5://127.0.0.1:10810"
+                except OSError:
+                    up = ""
+                ok, msg = mgr.start(upstream=up)
+                if ok:
+                    v = mgr.verify()
+                    msg = v.get("summary", msg)
+            else:
+                ok, msg = mgr.stop()
+            GLib.idle_add(self._cleanip_done, ok, msg)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _cleanip_done(self, ok: bool, msg: str):
+        self._log_idle(f"[clean-ip] {msg}")
+        self.cleanip_status.set_text(msg)
+        if not ok:
+            self.cleanip_switch.set_active(False)
+        return False
 
     def _build_mode_switch(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)

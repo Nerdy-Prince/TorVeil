@@ -39,6 +39,7 @@ service is installed or modified.
 - 🔑 **One admin prompt** — TorVeil asks for the password once, at launch, and reuses it for the whole session (browser policy + full tunnel). A **Grant administrator rights** button makes it easy to re-grant manually if the prompt was dismissed.
 - 🌍 **Pick your exit country** — restrict Tor's exit relays to a country you choose (needs a GeoIP database; a Tor Browser install is enough). TorVeil confirms the real exit country via Tor itself.
 - 🧼 **Cleaner exit IPs** — TorVeil always skips the exit *operators* whose ranges are pre-flagged by every anti-bot/WAF (e.g. the DFRI/`185.220.100.0/22` block, which is ~67% of all German exits), so you get far fewer "are you human" walls for the same anonymity.
+- ☁️ **Clean IP (Cloudflare WARP) egress** — an optional, **per-port** egress on `127.0.0.1:9060` (SOCKS5) / `9061` (HTTP) built on a self-registered Cloudflare WARP identity. It is a *much* cleaner IP than Tor and **passes Google** (where Tor is always `429`); nothing is system-wide — you point a browser or app at the port. See below.
 - 🌍 **Live verification** — shows your **exit IP** vs your **real IP** and confirms the exit is a Tor node.
 - 🔄 **New identity** — rotate to a fresh Tor circuit in one click.
 - 📜 **Live activity log** — stream Tor's bootstrap and notices right in the app.
@@ -79,6 +80,39 @@ marks the flagged countries.
 > Even so, Tor will never be CAPTCHA-free on aggressive sites. For a genuinely
 > clean IP you need a non-Tor exit (a VPS or a residential proxy), which is a
 > different design from TorVeil.
+
+### Clean IP egress — Cloudflare WARP (per port, no system tunnel)
+
+The closest thing to a "clean IP" reachable from an ordinary machine is
+**Cloudflare WARP**: a huge, shared consumer network that Cloudflare does not
+challenge the way it challenges Tor, and that **passes Google**. TorVeil can run
+it as a **standalone egress on its own port**, entirely separate from the
+system-wide tunnel, so you choose exactly which app uses it.
+
+Turn on **Clean IP (Cloudflare WARP)** in the app, or use the CLI:
+
+```bash
+# create a dedicated WARP identity once (no account, no password)
+python3 -m torveil.cleanip register
+
+# run it on TorVeil's own port; ride inside an existing VPN if one is up
+python3 -m torveil.cleanip start --exit-loc DE --upstream socks5://127.0.0.1:10810
+python3 -m torveil.cleanip verify      # prints the exit IP + whether Google answers
+```
+
+Then point a browser profile or an app at `socks5h://127.0.0.1:9060` (or
+`http://127.0.0.1:9061`). Nothing else on the machine is affected.
+
+| site | Tor exit | Fastly/Mozilla exit | **WARP exit** |
+|---|---|---|---|
+| Google search | 429 | 429 / challenge | **200** |
+| Reddit, GitHub, OpenAI, Wikipedia, Bing, Amazon | mixed | 200 | 200 |
+| Medium, eBay, NYTimes, Ecosia | blocked | 403 | 403 (same) |
+
+> WARP is still flagged as a proxy, so WAFs that block *all* datacenter/VPN
+> egress (Medium, eBay, NYTimes, …) still block it. It is *better*, not
+> invisible — and it is the cleanest option that does not require a paid VPS or
+> residential proxy.
 
 ---
 

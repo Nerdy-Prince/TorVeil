@@ -27,3 +27,7 @@ scratch/shots/
 
 # Test output (regenerate with scratch/run_tests.sh)
 scratch/*.out
+
+# Bundled aether (Cloudflare WARP client — no upstream release; reused from a
+# local install or dropped in manually, never committed)
+vendor/aether/aether
