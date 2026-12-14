@@ -124,24 +124,32 @@ class TorManager:
             ]
         # --- Reliability under bursts (the "intermittent" fix) ----------------
         # Multi-account LLM routers (librechat-style, 9Router) fan many
-        # connections out at once.  Tor's defaults (MaxClientCircuitsPending 32,
-        # an adaptive circuit-build timeout) build one circuit per destination
-        # and, under a burst on a slow/mobile link, give up early — which the
-        # caller sees as "connection error" for *some* accounts and not others.
-        # These are all safe, well-tested tuning knobs: allow many concurrent
-        # circuit builds, use a generous fixed build timeout instead of the
-        # adaptive one that can prune healthy slow circuits, keep circuits
-        # alive longer, and keep more entry guards so a build rarely has to
-        # wait for a fresh guard.
+        # connections out at once, often to *different* destinations, so Tor
+        # builds a fresh circuit per destination.  Under a burst on a slow or
+        # flaky uplink (our Tor itself rides on the other VPN's TUN), a circuit
+        # build can stall — and the caller sees it as a "random hang / drop".
+        #
+        # The single most important knob is CircuitBuildTimeout.  Tor's default
+        # is adaptive and starts at 60s; making it a *fixed* 60s (as an earlier
+        # build did) turns one dead circuit into a full minute of "nothing is
+        # happening" for that request.  We instead bound it at 20s: a circuit
+        # that cannot be built is abandoned quickly and retried, so the client
+        # fails fast and reconnects rather than hanging.  The rest are the
+        # safe, well-tested burst knobs: allow many concurrent builds, keep
+        # circuits alive a sane while, rotate periodically so one bad exit is
+        # not held forever, and keep a healthy guard set.
         lines += [
-            "MaxClientCircuitsPending 128",
-            "CircuitBuildTimeout 60",
+            "MaxClientCircuitsPending 64",
+            "CircuitBuildTimeout 20",
             "LearnCircuitBuildTimeout 0",
-            "MaxCircuitDirtiness 900",
-            "KeepalivePeriod 60",
-            "NumEntryGuards 10",
+            "MaxCircuitDirtiness 600",
+            "KeepalivePeriod 30",
+            "NewCircuitPeriod 30",
+            "NumEntryGuards 8",
+            "NumDirectoryGuards 4",
             "ClientUseIPv4 1",
             "ClientPreferIPv6ORPort 0",
+            "SocksTimeout 120",
             # SOCKS isolation is left OFF on purpose: the GUI's SOCKS port is
             # shared by every app, and per-auth isolating would build a new
             # circuit per stream (very slow, and the opposite of what a

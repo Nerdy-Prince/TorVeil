@@ -83,6 +83,34 @@ def log_path() -> Path:
     return config.LOG_DIR / "sing-box.log"
 
 
+def _host_has_ipv6() -> bool:
+    """True if this host has a real (global-scope) IPv6 address.
+
+    Mirrors Arman VPN, which enables strict-route **only** when it is also
+    blocking IPv6 (``StrictRoute = cfg.BlockIPv6``).  On an IPv6-less link a
+    strict route is pointless and, worse, can black-hole traffic; on an
+    IPv6-capable link we keep it so nothing escapes outside the TUN.
+
+    We must look at the *address table*, not a UDP ``connect()``: a UDP
+    connect never needs a route and would always "succeed".
+    """
+    try:
+        # /proc/net/if_inet6: "addr ifindex plen scope flags dev".  Count only
+        # real global unicast (2000::/3, i.e. first hex digit 2 or 3) with a
+        # global scope.  That ignores link-local (fe80::), loopback, and the
+        # ULA / internal addresses another VPN's TUN (e.g. Arman's fdfe::) may
+        # hold, which are not internet-routable.
+        for line in Path("/proc/net/if_inet6").read_text().splitlines():
+            parts = line.split()
+            if len(parts) < 4 or parts[3] != "00":
+                continue
+            if parts[0][:1] in ("2", "3"):
+                return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def build_config(socks_port: Optional[int] = None,
                  socks_host: str = config.SOCKS_HOST,
                  dns_port: Optional[int] = None) -> dict:
@@ -91,8 +119,19 @@ def build_config(socks_port: Optional[int] = None,
     ``dns_port`` is Tor's DNSPort; when it is known we also use it as the
     fallback resolver (UDP through the TUN's own loopback).  Otherwise DNS is
     resolved with DoH over the Tor SOCKS outbound.
+
+    IPv6 handling matches Arman VPN (and avoids a real intermittent source of
+    errors): only **A** records get a fake address.  AAAA is answered with an
+    empty/reject reply, so a client that would otherwise try IPv6 first (any
+    Node.js app — Chromium/Electron, ``autoSelectFamily`` is on by default —
+    or a happy-eyeballs browser) is pushed straight to IPv4 and is then carried
+    by Tor.  Previously we faked *both* A and AAAA, which handed apps a fake
+    IPv6 address that could never traverse Tor's IPv4-only SOCKS port — the
+    request would hang or error before falling back.  This is the "random
+    قطعی" inside the tunnel.
     """
     socks_port = socks_port or config.SOCKS_PORT
+    strict_route = _host_has_ipv6()
 
     if dns_port:
         tor_dns = {"type": "udp", "tag": "dns-tor",
@@ -113,9 +152,15 @@ def build_config(socks_port: Optional[int] = None,
                 tor_dns,
             ],
             "rules": [
-                # Every A/AAAA gets a fake address; the real name is resolved
-                # at Tor's exit (or by Tor's own DNSPort), never locally.
-                {"query_type": ["A", "AAAA"], "server": "fakeip"},
+                # AAAA is answered empty: we hand out no fake IPv6 because
+                # Tor's SOCKS5 carries TCP over IPv4 only.  This stops clients
+                # that prefer IPv6 (Node happy-eyeballs) from stalling on a
+                # dead IPv6 path before falling back.  (Arman does the same:
+                # its FakeDNS returns A only.)
+                {"query_type": ["AAAA"], "action": "reject"},
+                # Every A gets a fake address; the real name is resolved at
+                # Tor's exit (or by Tor's own DNSPort), never locally.
+                {"query_type": ["A"], "server": "fakeip"},
                 # Everything else (TXT, MX, …) goes to Tor.
                 {"server": "dns-tor"},
             ],
@@ -126,11 +171,14 @@ def build_config(socks_port: Optional[int] = None,
                 "type": "tun",
                 "tag": "tun-in",
                 "interface_name": INTERFACE_NAME,
-                # The TUN owns these addresses; apps see the fakeip range.
-                "address": [TUN_V4, TUN_V6],
+                # The TUN owns this address; apps see the fakeip range.
+                # IPv4 only — see the AAAA note above (no fake IPv6 exists).
+                "address": [TUN_V4],
                 "mtu": 1500,
                 "auto_route": True,
-                "strict_route": True,
+                # Strict only when IPv6 is actually present (Arman parity):
+                # otherwise it is a no-op that can black-hole traffic.
+                "strict_route": strict_route,
                 "stack": "gvisor",
                 # Coexist with Arman: our own table and rule priority.
                 "iproute2_table_index": ROUTE_TABLE,

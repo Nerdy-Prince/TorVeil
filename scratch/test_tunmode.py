@@ -55,11 +55,24 @@ inb = cfg["inbounds"][0]
 check("tun inbound", inb["type"] == "tun")
 check("gvisor stack", inb["stack"] == "gvisor")
 check("auto_route", inb.get("auto_route") is True)
-check("strict_route", inb.get("strict_route") is True)
+# Arman parity: strict-route is enabled only when the host actually has IPv6
+# (Arman sets StrictRoute = BlockIPv6).  On an IPv6-less link it stays off.
+check("strict_route == host-has-IPv6",
+      inb.get("strict_route") is tunmode._host_has_ipv6())
+# IPv4-only TUN address: no fake IPv6 is created (AAAA is rejected below).
+check("tun address is IPv4-only", inb.get("address") == [tunmode.TUN_V4])
 check("own route table (2027)", inb.get("iproute2_table_index") == 2027)
 check("own rule index (8000)", inb.get("iproute2_rule_index") == 8000)
 dns_types = [s.get("type") for s in cfg["dns"]["servers"]]
 check("fake-IP DNS server", "fakeip" in dns_types)
+# AAAA must be answered empty (no fake IPv6), so apps fall back to IPv4 —
+# this is what stops Node happy-eyeballs from stalling on a dead v6 path.
+check("AAAA rejected (no fake IPv6)",
+      any(r.get("query_type") == ["AAAA"] and r.get("action") == "reject"
+          for r in cfg["dns"]["rules"]))
+check("A gets a fake-IP",
+      any(r.get("query_type") == ["A"] and r.get("server") == "fakeip"
+          for r in cfg["dns"]["rules"]))
 check("final = tor", cfg["route"]["final"] == "tor")
 ob_types = {o["type"] for o in cfg["outbounds"]}
 check("socks outbound", "socks" in ob_types)

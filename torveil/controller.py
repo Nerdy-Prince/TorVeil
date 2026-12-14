@@ -225,8 +225,13 @@ class Controller:
                 self._push()
                 return
 
-            # wait for bootstrap
-            bootstrapped = (self.tor.wait_bootstrapped(timeout=45) if not reuse
+            # wait for bootstrap.  A cold start — empty DataDirectory, or a
+            # slow/flaky uplink (our Tor rides on the other VPN's TUN) — can
+            # legitimately take well over a minute while it fetches micro-
+            # descriptors.  Aborting early here used to make the UI declare a
+            # failure and restart Tor over and over ("قطع و وصل").  Give it a
+            # long budget; the progress bar keeps the user informed meanwhile.
+            bootstrapped = (self.tor.wait_bootstrapped(timeout=120) if not reuse
                             else (verify.socks_alive(config.SOCKS_HOST, config.SOCKS_PORT)))
             self.snap.progress = self.tor.progress
             if not bootstrapped:
