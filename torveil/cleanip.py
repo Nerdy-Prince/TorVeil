@@ -124,6 +124,24 @@ def pid_path() -> Path:
 
 # --- lifecycle --------------------------------------------------------------
 
+def _normalise_exit_loc(spec: str) -> str:
+    """Upper-case an ISO country list like ``us, fr`` -> ``US,FR``.
+
+    WARP's ``--exit-loc`` takes comma-separated ISO codes (optionally with a
+    leading ``!``).  Normalising avoids a silent rejection loop from a stray
+    space or lower-case code.
+    """
+    parts = []
+    for tok in (spec or "").split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        neg = tok.startswith("!")
+        code = tok.lstrip("!").upper()
+        parts.append(("!" if neg else "") + code)
+    return ",".join(parts)
+
+
 class CleanIpManager:
     """Start/stop a standalone WARP exit on TorVeil's own ports."""
 
@@ -294,7 +312,7 @@ class CleanIpManager:
         if noize:
             args += ["--noize", noize]
         if exit_loc:
-            args += ["--exit-loc", exit_loc]
+            args += ["--exit-loc", _normalise_exit_loc(exit_loc)]
         if handshake_via and supports("--handshake-via"):
             args += ["--handshake-via", handshake_via]
         if nat64 and supports("--nat64"):
