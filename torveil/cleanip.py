@@ -291,14 +291,25 @@ class CleanIpManager:
             capture_output=True, text=True)
         return (p.stdout or "").strip() or "000"
 
-    def score(self, timeout: float = 20) -> dict:
+    def score(self, timeout: float = 20, settle: float = 30) -> dict:
         """Score this exit on the sites that actually wall people.
 
         A "clean" exit answers Google (the strictest) and the common WAF-fronted
         sites directly; a blocked one returns 403/429.  Returns a 0-100 score.
+
+        ``settle`` waits until the tunnel actually carries traffic (the exit IP
+        resolves) before probing, so a freshly (re)started egress is not scored
+        as if it were blocked (all-zeros).
         """
         if not self._pid_alive(self._read_pid()):
             return {"ok": False, "detail": "not running", "score": 0}
+        import time as _t
+        deadline = _t.time() + settle
+        while _t.time() < deadline:
+            probe = self._http("https://1.1.1.1/cdn-cgi/trace", min(timeout, 12))
+            if probe == "200":
+                break
+            _t.sleep(2)
         # (name, url, weight, ok_codes) — Google weighs most.
         checks = [
             ("google", "https://www.google.com/search?q=clean-ip", 5,
