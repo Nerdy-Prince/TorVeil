@@ -31,3 +31,10 @@ scratch/*.out
 # Bundled aether (Cloudflare WARP client — no upstream release; reused from a
 # local install or dropped in manually, never committed)
 vendor/aether/aether
+
+# Scratch test temp dirs
+scratch/t2/
+scratch/iso-debug/
+scratch/*/state/
+scratch/*/cfg/
+scratch/*/data/
