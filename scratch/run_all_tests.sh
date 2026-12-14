@@ -33,6 +33,7 @@ run config-match    scratch/test_config_match.py
 run port-reuse      scratch/test_port_reuse.py
 run helper-protocol scratch/test_helperd.py
 run tunmode         scratch/test_tunmode.py
+run cleanip         scratch/test_cleanip.py
 
 echo "### Live Tor proofs (no root) ###"
 run selftest        -m torveil.selftest
