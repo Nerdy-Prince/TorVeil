@@ -257,10 +257,11 @@ class CleanIpManager:
         }
 
     def start(self, *, exit_loc: str = "", upstream: str = "",
-              transport: str = "h2", fragment: bool = True,
+              transport: str = "h2", fragment: Optional[bool] = None,
               noize: str = "", handshake_via: str = "",
               nat64: str = "", tor: bool = False,
               tor_port: int = CLEAN_TOR_PORT,
+              perf: str = "",
               extra: Optional[list[str]] = None,
               wait: float = 75) -> tuple[bool, str]:
         """Launch the WARP exit and wait until SOCKS is answering.
@@ -271,10 +272,15 @@ class CleanIpManager:
         ``upstream``     e.g. ``"socks5://127.0.0.1:10810"`` to dial through an
                          existing proxy (Arman), which makes WARP far more
                          robust on a filtered link.
+        ``fragment``     split the TLS ClientHello.  Only useful when dialling
+                         *directly* to defeat the SNI filter; when riding an
+                         upstream (which already escapes the filter) it just
+                         costs throughput.  ``None`` (default) auto-selects:
+                         off with an upstream, on without one.
         ``handshake_via`` a country/helper to run the initial handshake through
                          (``--handshake-via``) for a foreign exit at full speed.
-        ``nat64``        force the gool exit country via a public NAT64
-                         (``--nat64``), e.g. ``"GB"``.
+        ``perf``         resource profile (``--perf`` low/medium/high) — larger
+                         buffers/windows for higher throughput.
         """
         exe = binary()
         if not exe:
@@ -291,10 +297,14 @@ class CleanIpManager:
         # did not pin an upstream: WARP direct is flaky on a filtered link.
         if not upstream:
             upstream = self.auto_upstream()
+        # Fast default: fragment only helps when dialling *directly* into the
+        # SNI filter; with an upstream it is pure overhead (measured ~4x slower).
+        if fragment is None:
+            fragment = not upstream
         self.save_settings(enabled=True, exit_loc=exit_loc,
                            upstream=upstream, transport=transport,
                            fragment=fragment, noize=noize,
-                           handshake_via=handshake_via, nat64=nat64)
+                           handshake_via=handshake_via, nat64=nat64, perf=perf)
 
         config.ensure_dirs()
         args = [exe, "--masque", "--bind", f"127.0.0.1:{self.socks_port}",
@@ -309,6 +319,8 @@ class CleanIpManager:
             args += ["--h3"]
         if fragment:
             args += ["--fragment"]
+        if perf and supports("--perf"):
+            args += ["--perf", perf]
         if noize:
             args += ["--noize", noize]
         if exit_loc:
@@ -420,8 +432,9 @@ class CleanIpManager:
                 ok, msg = self.start(exit_loc=s.get("exit_loc", ""),
                                      upstream=s.get("upstream", ""),
                                      transport=s.get("transport", "h2"),
-                                     fragment=s.get("fragment", True),
+                                     fragment=s.get("fragment", None),
                                      noize=s.get("noize", ""),
+                                     perf=s.get("perf", ""),
                                      handshake_via=s.get("handshake_via", ""),
                                      nat64=s.get("nat64", ""))
                 # A pinned country WARP cannot serve on this vantage (e.g. US
@@ -431,7 +444,8 @@ class CleanIpManager:
                     ok, msg = self.start(exit_loc="",
                                          upstream=s.get("upstream", ""),
                                          transport=s.get("transport", "h2"),
-                                         fragment=s.get("fragment", True),
+                                         fragment=s.get("fragment", None),
+                                         perf=s.get("perf", ""),
                                          noize=s.get("noize", ""))
                     if ok:
                         msg += " (fell back to auto exit)"
@@ -668,6 +682,34 @@ WantedBy=default.target
         except (OSError, subprocess.SubprocessError):
             return ""
 
+    def speedtest(self, mb: int = 25, timeout: float = 90) -> dict:
+        """Measure download throughput + round-trip through the exit.
+
+        Uses Cloudflare's speed endpoint (same network as the WARP exit).
+        """
+        if not self._pid_alive(self._read_pid()):
+            return {"ok": False, "detail": "not running"}
+        proxy = f"socks5h://127.0.0.1:{self.socks_port}"
+        url = f"https://speed.cloudflare.com/__down?bytes={mb*1000*1000}"
+        p = subprocess.run(
+            ["curl", "-s", "-o", "/dev/null",
+             "-w", "%{size_download} %{time_total}", "--max-time", str(int(timeout)),
+             "-x", proxy, url], capture_output=True, text=True)
+        mbps = None
+        try:
+            size, tt = [float(x) for x in p.stdout.split()]
+            mbps = round(size / tt / 1e6, 2)          # MB/s
+        except Exception:
+            pass
+        rtt = self.latency(timeout=12)
+        return {
+            "ok": mbps is not None, "mbps": mbps,
+            "Mbit_s": round(mbps * 8, 1) if mbps else None,
+            "rtt_s": rtt,
+            "summary": (f"{mbps:.2f} MB/s ({mbps*8:.1f} Mbit/s), rtt {rtt}s"
+                        if mbps else "no throughput"),
+        }
+
     def status_line(self) -> str:
         """A one-line human summary, e.g. for a panel/tray/launcher."""
         st = self.status()
@@ -770,7 +812,12 @@ def _cli(argv=None) -> int:
     s.add_argument("--upstream", default="")
     s.add_argument("--transport", default="h2", choices=["h2", "h3"])
     s.add_argument("--noize", default="")
-    s.add_argument("--no-fragment", action="store_true")
+    s.add_argument("--perf", default="", choices=["", "low", "medium", "high"])
+    grp = s.add_mutually_exclusive_group()
+    grp.add_argument("--fragment", dest="fragment", action="store_true",
+                     default=None, help="split the TLS ClientHello (slow with an upstream)")
+    grp.add_argument("--no-fragment", dest="fragment", action="store_false",
+                     help="do not fragment (faster; default when riding an upstream)")
     s.add_argument("--handshake-via", default="")
     s.add_argument("--nat64", default="")
     sub.add_parser("stop")
@@ -778,6 +825,7 @@ def _cli(argv=None) -> int:
     sub.add_parser("verify")
     sub.add_parser("doctor")
     sub.add_parser("status-line")
+    sub.add_parser("speedtest")
     sub.add_parser("register")
     s.add_argument("--tor", action="store_true",
                    help="also expose a Tor SOCKS5 (aether's embedded Tor)")
@@ -800,7 +848,7 @@ def _cli(argv=None) -> int:
     if args.cmd == "start":
         ok, msg = m.start(exit_loc=args.exit_loc, upstream=args.upstream,
                           transport=args.transport, noize=args.noize,
-                          fragment=not args.no_fragment,
+                          fragment=args.fragment, perf=args.perf,
                           handshake_via=args.handshake_via, nat64=args.nat64,
                           tor=args.tor, tor_port=args.tor_port)
         print(msg)
@@ -823,6 +871,9 @@ def _cli(argv=None) -> int:
     if args.cmd == "status-line":
         print(m.status_line())
         return 0
+    if args.cmd == "speedtest":
+        print(json.dumps(m.speedtest(), indent=2))
+        return 0
     if args.cmd == "register":
         ok, msg = m.register()
         print(msg)
@@ -835,8 +886,9 @@ def _cli(argv=None) -> int:
         ok, msg = m.start(exit_loc=s.get("exit_loc", ""),
                           upstream=s.get("upstream", ""),
                           transport=s.get("transport", "h2"),
-                          fragment=s.get("fragment", True),
+                          fragment=s.get("fragment", None),
                           noize=s.get("noize", ""),
+                          perf=s.get("perf", ""),
                           handshake_via=s.get("handshake_via", ""),
                           nat64=s.get("nat64", ""))
         print(msg)
