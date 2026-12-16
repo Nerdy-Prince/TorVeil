@@ -485,7 +485,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 Environment=PYTHONPATH={proj}
-ExecStartPre=-{sys.executable} -m torveil.cleanip start{('' if not upstream else ' --upstream ' + upstream)}
+ExecStartPre=-{sys.executable} -m torveil.cleanip resume
 ExecStart={sys.executable} -m torveil.cleanip watch --interval 20
 Restart=on-failure
 RestartSec=10
