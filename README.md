@@ -2,9 +2,9 @@
 
 # 🛡 TorVeil
 
-**Route your whole Linux system through the Tor network.**
+**Route your whole Linux system through Tor or a Clean-IP Cloudflare WARP egress.**
 
-*System proxy (no root) · Full transparent tunnel · A clean GTK4 desktop app*
+*System proxy (no root) · Full transparent tunnel · Gateway · Clean-IP WARP · Multi-upstream failover · A clean GTK4 desktop app*
 
 Made with ♥ by **[Nerdy Prince](https://github.com/Nerdy-Prince)** · [@Nerdy_Prince1](https://x.com/Nerdy_Prince1)
 
@@ -108,6 +108,16 @@ if the tunnel drops, and it comes back automatically on the next launch. Use
 `python3 -m torveil.cleanip score` to grade the current exit, or
 `... score --countries DE,NL,FR` to rotate and keep the cleanest.
 
+More `cleanip` commands:
+
+```bash
+python3 -m torveil.cleanip doctor          # one-glance exit health (IP, Google 200, fraud score, no-leak)
+python3 -m torveil.cleanip speedtest       # measured throughput + RTT through the exit
+python3 -m torveil.cleanip watch           # self-healing watchdog (restarts on drop)
+python3 -m torveil.cleanip start --h2 --perf high --no-fragment --upstream socks5://127.0.0.1:10810
+python3 -m torveil.cleanip start --tor     # optional embedded Tor inside WARP (SOCKS 127.0.0.1:9062)
+```
+
 | site | Tor exit | Fastly/Mozilla exit | **WARP exit** |
 |---|---|---|---|
 | Google search | 429 | 429 / challenge | **200** |
@@ -118,6 +128,35 @@ if the tunnel drops, and it comes back automatically on the next launch. Use
 > egress (Medium, eBay, NYTimes, …) still block it. It is *better*, not
 > invisible — and it is the cleanest option that does not require a paid VPS or
 > residential proxy.
+
+### Multi-upstream failover proxy (Arman → Vista → WARP)
+
+TorVeil ships a lightweight failover module (`torveil/failover.py`) plus a
+`sing-box` `urltest` profile that presents **one stable local proxy** on
+`127.0.0.1:10808` (SOCKS5 + HTTP) and automatically forwards to the first
+healthy upstream:
+
+1. **Arman VPN** — SOCKS5 `127.0.0.1:10810`
+2. **Vista VPN** — SOCKS5 `127.0.0.1:11810`
+3. **Clean-IP WARP** (`aether`) — SOCKS5 `127.0.0.1:9060` / HTTP `127.0.0.1:9061`
+
+```bash
+# standalone Python failover proxy on 10808
+python3 -m torveil.failover
+
+# or the sing-box urltest variant (same 10808 port, 10s health checks)
+sing-box run -c ~/.config/torveil/sing-box-failover.json
+```
+
+Each upstream is an independent systemd `--user` unit, so dropping or stopping
+Arman never takes the fallbacks down with it.
+
+### Standalone multi-engine Rescue VPN (Tor-free)
+
+When Tor itself is blocked or too unstable, the separate **Rescue VPN**
+project layers Xray, sing-box, Mihomo, Aether WARP/Psiphon, and Hysteria behind
+one infinite-fallback SOCKS5/HTTP gateway (`127.0.0.1:10818/10819`) with
+optional TUN mode.
 
 ---
 
@@ -364,6 +403,8 @@ torveil/
 │   ├── tunnel.py         # transparent tunnel policy + watchdog (fallback)
 │   ├── tunnelctl.py      # tiny privileged nft helper
 │   ├── tunmode.py        # Arman-style TUN backend (sing-box + netstack)
+│   ├── cleanip.py        # Cloudflare WARP clean-IP egress (port 9060/9061) + scoring/watchdog
+│   ├── failover.py       # multi-upstream failover proxy (Arman > Vista > WARP on 10808)
 │   ├── helperd.py        # one-password root helper (UNIX socket, session)
 │   ├── admincheck.py     # named no-op helper for the launch-time prompt
 │   ├── polkit.py         # find/start a polkit agent, request admin rights
@@ -439,6 +480,17 @@ rulesets, the Tor control protocol, cgroup-v2 loop prevention, and how
 
 ---
 
+<!-- np-star -->
+## ⭐ Like this project?
+
+If this project was useful to you, please consider leaving a **⭐ star** on GitHub.
+
+- ⭐ **Star on GitHub:** [https://github.com/Nerdy-Prince/TorVeil](https://github.com/Nerdy-Prince/TorVeil)
+- 🐦 **Follow on X:** [@Nerdy_Prince1](https://x.com/Nerdy_Prince1)
+- 💻 **More of my projects:** [github.com/Nerdy-Prince](https://github.com/Nerdy-Prince)
+
+---
+
 ## Author
 
 **Nerdy Prince**
@@ -448,7 +500,8 @@ rulesets, the Tor control protocol, cgroup-v2 loop prevention, and how
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MITNC-1.0 (**MIT + NO CLAUDE**) — see [LICENSE](LICENSE).
+Prior MIT releases remain MIT for existing copies — see [LICENSE-MIT-PREVIOUS.txt](LICENSE-MIT-PREVIOUS.txt).
 
 ### Keep the clean IP after reboot
 

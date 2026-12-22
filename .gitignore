@@ -45,3 +45,4 @@ aether-masque.toml
 *-gool.toml
 *.pem
 control_auth_cookie
+aether-tor/
