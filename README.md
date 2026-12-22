@@ -15,13 +15,20 @@ Made with ♥ by **[Nerdy Prince](https://github.com/Nerdy-Prince)** · [@Nerdy_
 ## What it is
 
 **TorVeil** is a beautiful Linux desktop app that sends your traffic through the
-**Tor anonymity network**. It ships three routing modes behind one clean UI:
+**Tor anonymity network** or a **Clean-IP Cloudflare WARP egress**, with a
+**multi-upstream failover proxy** (`Arman → Vista → WARP`). It ships three Tor
+routing modes plus a standalone Clean-IP port behind one clean UI:
 
 | Mode | Root needed? | What it does |
 |------|:-----------:|--------------|
 | 🧩 **System proxy** | ❌ No | Points your desktop at Tor's SOCKS5 (`9050`) and HTTP tunnel (`8118`) ports **and installs a managed policy for Chrome + Firefox** (they ignore the GNOME proxy on XFCE). Every app that respects a proxy now goes through Tor. |
 | 🌐 **Full tunnel** | ✅ Yes | Opens a **real TUN device** with a userspace TCP/IP stack (the same engine **Arman VPN** uses) and captures **every** process by policy routing, resolving names with fake-IP DNS at Tor's exit — so apps that ignore the proxy still go through Tor. Outbound IPv6 and UDP **fail closed**, and the tunnel is tied to the app's lifetime. |
 | 🔌 **Gateway** | ❌ No | Runs Tor on **ports you choose** (SOCKS + optional HTTP) and, if you want, binds them to your LAN so **other machines/devices** can point at this computer as a Tor gateway. Tor dies the instant the app exits, so the ports never outlive it. |
+| ☁️ **Clean IP (WARP)** | ❌ No | Runs a standalone Cloudflare WARP egress on `127.0.0.1:9060` (SOCKS5) / `9061` (HTTP) that passes Google and scores clean; system-wide traffic and Tor remain untouched. |
+
+A standalone failover proxy (`torveil/failover.py` or `sing-box urltest`) exposes
+a single stable port `10808` and automatically switches between **Arman VPN
+(10810)**, **Vista VPN (11810)**, and **Clean-IP WARP (9060)**.
 
 Tor itself runs fully in **userspace** from your home directory — no system
 service is installed or modified.
